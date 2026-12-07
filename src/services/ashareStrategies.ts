@@ -406,10 +406,10 @@ export function evaluateAShareStrategies(
     }
   }
 
-  // If ETF has excessive QDII premium (> 3%), cap buying scalar to prevent premium collapse loss
-  if (instrument.premiumDiscountRate && instrument.premiumDiscountRate > 3.0) {
-    finalScalar = Math.min(finalScalar, 0);
-  }
+  // 已删除（2026-12-07）：原「QDII 溢价 >3% 就压制多头标量」的规则。
+  // 它读的 premiumDiscountRate 字段从来没有被服务器填充过（只有 mockData 有值），
+  // 线上恒为 undefined → 这条规则一次都没触发过，属于「看起来有风控、实际没有」的假逻辑。
+  // 真要做溢价过滤，必须接外部 IOPV 数据源（本地 hfq K 线算不出场内溢价）。
 
   // If High Dividend ETF in low volatility, give positive support in sideways market
   if (instrument.category === 'sector_etf' && instrument.dividendYield && instrument.dividendYield > 4.0 && Math.abs(finalScalar) < 5) {

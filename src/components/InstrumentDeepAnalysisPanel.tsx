@@ -159,7 +159,7 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-bold text-slate-100 tracking-tight">
-                  标的多维深度投研工作台
+                  标的深度投研工作台
                 </h2>
                 <span className="text-xs px-2 py-0.5 rounded font-mono bg-emerald-950/80 text-emerald-400 border border-emerald-800/60 font-semibold">
                   价值安全边际 × 卡弗波动率风控
@@ -278,7 +278,7 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
                     onClick={onNavigateToExecution}
                     className="mt-1 flex items-center justify-between px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded text-[10px] font-mono transition-colors"
                   >
-                    <span>查看日频调仓执行单</span>
+                    <span>查看调仓执行单</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 )}
@@ -665,6 +665,44 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
                     {selectedItem.aboveMA250 ? '✓ 站上 (多头牛市)' : '✗ 跌破 (防御熊市)'}
                   </span>
                 </div>
+
+                {/* EWMAC 三周期分解（2026-12-07 从已下架的「定制策略」页搬来）：
+                    用途是回答「标量为负时，是短周期拖累（几天就转）还是长周期塌陷（按周计）」。 */}
+                {selectedItem.ewmacBreakdown ? (
+                  <div className="pt-2 mt-1 border-t border-slate-800/80">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] text-slate-500">EWMAC 三周期（权重 0.4 / 0.35 / 0.25）</span>
+                      <span className="text-[10px] text-slate-500">合成 {selectedItem.ewmacBreakdown.compositeScalar}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      {([
+                        ['短 8/32', selectedItem.ewmacBreakdown.ewmac8_32],
+                        ['中 16/64', selectedItem.ewmacBreakdown.ewmac16_64],
+                        ['长 32/128', selectedItem.ewmacBreakdown.ewmac32_128],
+                      ] as [string, number][]).map(([label, v]) => (
+                        <div key={label} className="px-1 py-1 rounded bg-slate-950/60 border border-slate-800">
+                          <div className="text-[10px] text-slate-500">{label}</div>
+                          <div className={`font-bold ${v > 0 ? 'text-emerald-400' : v < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                            {v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-1.5 text-[10px] text-slate-500 leading-relaxed">
+                      {(() => {
+                        const b = selectedItem.ewmacBreakdown!;
+                        if (b.ewmac8_32 > 0 && b.ewmac32_128 > 0) return '三周期同向：趋势成立，回落是买点而非卖点。';
+                        if (b.ewmac8_32 > 0 && b.ewmac32_128 < 0) return '短周期回暖、长周期仍负：属反弹，不是反转；长周期要 2–3 周才可能修复。';
+                        if (b.ewmac32_128 <= -10) return '长周期已塌陷：修复按周计，靠一两根阳线拉不回来。';
+                        return '周期分歧：等待短周期与长周期同向再谈加仓。';
+                      })()}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2 mt-1 border-t border-slate-800/80 text-[10px] text-amber-300/80 leading-relaxed">
+                    缺服务端策略信号（K 线未同步或为兜底数据）→ 三周期分解不可用，此处不显示 0 值以免误导。
+                  </div>
+                )}
               </div>
             </div>
 

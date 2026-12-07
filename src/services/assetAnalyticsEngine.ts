@@ -70,6 +70,21 @@ export function computeInstrumentAnalytics(
   const carverForecastScalar = signals.finalForecastScalar; // -20 到 +20
   const aboveMA250 = signals.absoluteMomentumPass;
 
+  // EWMAC 三周期分解（2026-12-07）：只认服务端下发的 signals。
+  // evaluateAShareStrategies 在缺 signals 时会用浏览器 bars 本地重算，而前端 bars 是合成的
+  // （服务端瘦身只发 barsCount），实测偏差可达 17/20 → 那种结果绝不能展示成分解值。
+  const serverEwmac = (instrument as any)?.signals?.ewmacFastSlow as
+    | { ewmac8_32: number; ewmac16_64: number; ewmac32_128: number; compositeScalar: number }
+    | undefined;
+  const ewmacBreakdown = serverEwmac
+    ? {
+        ewmac8_32: serverEwmac.ewmac8_32,
+        ewmac16_64: serverEwmac.ewmac16_64,
+        ewmac32_128: serverEwmac.ewmac32_128,
+        compositeScalar: serverEwmac.compositeScalar,
+      }
+    : null;
+
   // 波动率历史分位 (相对于A股正常波动分布 10%~35%)
   // 年化波动越适中或较低，风控得分越高；高波则需要缩减头寸
   const annualizedVol = instrument.annualizedVol;
@@ -157,6 +172,7 @@ export function computeInstrumentAnalytics(
     annualizedVol,
     volatilityPercentile,
     carverForecastScalar,
+    ewmacBreakdown,
     aboveMA250,
     momentumRiskScore,
     quadrant,

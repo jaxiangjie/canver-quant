@@ -59,7 +59,6 @@ export interface AShareInstrument {
   signals?: StrategySignals;
   riskBudgetWeight: number; // 目标风险预算权重 (0 - 1)
   currentShares: number;// 当前实际持有股数 (手数为 currentShares / 100)
-  premiumDiscountRate?: number; // ETF二级市场折溢价率 (%)
   dividendYield?: number;       // 股息率 (%)
   peTTM?: number;               // 滚动市盈率 (PE-TTM)
   pb?: number;                  // 市净率 (PB)
@@ -286,6 +285,18 @@ export interface InstrumentAnalyticsItem {
   annualizedVol: number;
   volatilityPercentile: number; // 历史波动率分位 (0 - 100)
   carverForecastScalar: number; // 卡弗预测标量 (-20 到 +20)
+  /**
+   * EWMAC 三周期分解（2026-12-07）。**仅当服务端下发了真实 signals 时才有值**：
+   * 浏览器本地用合成 bars 重算的 EWMAC 偏差可达 17/20，故缺 signals 时为 null，
+   * UI 必须整块隐藏（绝不可回退成全 0 —— 那会变成一张看起来正常、实际是假的卡片）。
+   * 恒等式：compositeScalar ≈ 0.4×8_32 + 0.35×16_64 + 0.25×32_128
+   */
+  ewmacBreakdown: {
+    ewmac8_32: number;
+    ewmac16_64: number;
+    ewmac32_128: number;
+    compositeScalar: number;
+  } | null;
   aboveMA250: boolean;          // 是否站上年线
   momentumRiskScore: number;    // 动量与系统化风控总分 (0 - 100)
   

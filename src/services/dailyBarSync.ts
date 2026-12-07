@@ -271,6 +271,17 @@ async function syncOne(inst: AShareInstrument): Promise<BarSyncItem> {
   const stitched = stitchByReturns(diskBars as unknown as AShareBar[], fresh);
   if (!stitched.ok) return { ...base, appended: 0, status: 'failed', reason: stitched.reason };
   if (!stitched.appended.length) {
+    // 盘上末根仍落后于闸门时**不许报 up-to-date**（2026-12-07）：源端没返回当天那根
+    // （历史上是腾讯 end 槽「不含当日」语义所致，见 stagingData.exclusiveEndToInclusive），
+    // 若报「已最新」，Header 健康点会长期 amber 却查不出原因，用户还可能拿旧 K 线调仓。
+    if (diskLast < gateDate) {
+      return {
+        ...base,
+        appended: 0,
+        status: 'failed',
+        reason: `腾讯未返回 ${gateDate} 的日线（盘上末根 "${diskLast}"）——源端可能尚未发布，稍后重试；本地数据未损坏`,
+      };
+    }
     // 内存与盘上末根不一致时如实提示（内存快照过期或被改写，盘上为准，服务端同步后会重载目录）
     const note =
       memLast && memLast !== diskLast

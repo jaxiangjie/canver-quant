@@ -404,7 +404,7 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
           result.bundle.name +
           '」\n\n' +
           result.bundle.items.length +
-          ' 条腿 · 请切到「波动率定仓工作台」查看理想仓位与目标股数。\n再次导入其他组合时会覆盖本槽位。'
+          ' 条腿 · 请切到「定仓与调仓」查看理想仓位与目标股数。\n再次导入其他组合时会覆盖本槽位。'
       );
     } else {
       alert('主页面导入回调不可用。');

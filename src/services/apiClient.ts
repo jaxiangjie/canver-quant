@@ -99,7 +99,6 @@ export function hydrateInstrument(raw: any): AShareInstrument {
     annualizedVol,
     riskBudgetWeight: Number(raw?.riskBudgetWeight ?? 0.1),
     currentShares: Number(raw?.currentShares ?? 0),
-    premiumDiscountRate: raw?.premiumDiscountRate,
     dividendYield: raw?.dividendYield,
     peTTM: Number(raw?.peTTM ?? (isETF ? 14.5 : 22.0)),
     pb: Number(raw?.pb ?? 1.45),
@@ -254,7 +253,6 @@ export class AShareDataService {
         annualizedVol: Number(item.annualizedVol || item.vol || 0.18),
         riskBudgetWeight: Number(item.riskBudgetWeight || 0.1),
         currentShares: Number(item.currentShares || 0),
-        premiumDiscountRate: item.premiumDiscountRate,
         dividendYield: item.dividendYield,
         bars: Array.isArray(item.bars) && item.bars.length > 0 ? item.bars : (existingIdx >= 0 ? updated[existingIdx].bars : []),
       };

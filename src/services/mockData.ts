@@ -114,7 +114,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.185,
     riskBudgetWeight: 0.15,
     currentShares: 50000, // 500手
-    premiumDiscountRate: 0.04,
     dividendYield: 2.75,
     peTTM: 11.8,
     pb: 1.25,
@@ -137,7 +136,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.224,
     riskBudgetWeight: 0.15,
     currentShares: 26000, // 260手
-    premiumDiscountRate: -0.02,
     dividendYield: 1.82,
     peTTM: 22.4,
     pb: 1.78,
@@ -160,7 +158,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.298,
     riskBudgetWeight: 0.10,
     currentShares: 106000, // 1060手
-    premiumDiscountRate: 0.12,
     dividendYield: 0.65,
     peTTM: 42.6,
     pb: 3.85,
@@ -183,7 +180,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.118,
     riskBudgetWeight: 0.15,
     currentShares: 130000, // 1300手
-    premiumDiscountRate: 0.01,
     dividendYield: 4.85,
     peTTM: 6.2,
     pb: 0.74,
@@ -206,7 +202,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.026,
     riskBudgetWeight: 0.15,
     currentShares: 1400, // 14手
-    premiumDiscountRate: -0.01,
     dividendYield: 2.30,
     peTTM: 0,
     pb: 0,
@@ -229,7 +224,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.142,
     riskBudgetWeight: 0.10,
     currentShares: 17600, // 176手
-    premiumDiscountRate: 0.08,
     dividendYield: 0.00,
     peTTM: 0,
     pb: 0,
@@ -252,7 +246,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.198,
     riskBudgetWeight: 0.10,
     currentShares: 61000, // 610手
-    premiumDiscountRate: 1.15, // 存在溢价率
     dividendYield: 0.72,
     peTTM: 32.5,
     pb: 5.60,
@@ -297,7 +290,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.305, // 恒生科技高波动，真实数值由 parquet 覆盖
     riskBudgetWeight: 0.10,
     currentShares: 80000, // 800手
-    premiumDiscountRate: 0.85, // QDII 常见溢价
     dividendYield: 0.55,
     peTTM: 22.0,
     pb: 2.60,
@@ -320,7 +312,6 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
     annualizedVol: 0.347, // 120日真实年化波动（后复权）
     riskBudgetWeight: 0.10,
     currentShares: 0, // 尚未建仓
-    premiumDiscountRate: 0.30, // QDII 常见溢价
     dividendYield: 1.80,
     peTTM: 18.5,
     pb: 1.75,

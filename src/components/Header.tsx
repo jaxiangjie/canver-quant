@@ -1,7 +1,5 @@
 import { 
   BarChart3, 
-  Layers, 
-  FileCheck, 
   LineChart, 
   Database, 
   PlusCircle, 
@@ -12,10 +10,17 @@ import {
   BookOpen,
   Scale
 } from 'lucide-react';
+import type { TabId, DataHealth } from '../types/navigation';
 
 interface HeaderProps {
-  activeTab: 'sizer' | 'analytics' | 'strategy' | 'execution' | 'backtest' | 'adapter' | 'portfolio' | 'docs';
-  onTabChange: (tab: 'sizer' | 'analytics' | 'strategy' | 'execution' | 'backtest' | 'adapter' | 'portfolio' | 'docs') => void;
+  activeTab: TabId;
+  onTabChange: (tab: TabId) => void;
+  /** 直接跳到「定仓与调仓」页的执行单视图（缓冲带告警 CTA 用） */
+  onOpenExecution: () => void;
+  /** 数据健康度：决定齿轮入口的小圆点颜色 */
+  dataHealth?: DataHealth;
+  /** 健康度明细（哪些标的异常），写进 title 便于定位，不必逐个翻页排查 */
+  dataHealthIssues?: string[];
   pendingTradeCount: number;
   hasBufferBreach: boolean;
   breachedNames?: string[];
@@ -33,6 +38,9 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   onTabChange,
+  onOpenExecution,
+  dataHealth = 'ok',
+  dataHealthIssues = [],
   pendingTradeCount,
   hasBufferBreach,
   breachedNames = [],
@@ -46,8 +54,22 @@ export const Header: React.FC<HeaderProps> = ({
   isSyncingLatest = false,
   onSyncLatest,
 }) => {
+  // 数据健康点（2026-12-07）：把「数据接口与纪律」收进齿轮后，异常必须有外部可见信号，
+  // 否则 K 线没同步/组合缺腿都只能靠人主动点进去才发现（旧 K 线调仓是已知高风险）。
+  const healthDotClass =
+    dataHealth === 'bad'
+      ? 'bg-rose-500 animate-pulse'
+      : dataHealth === 'warn'
+        ? 'bg-amber-400'
+        : 'bg-emerald-400';
+  const healthTitle =
+    dataHealth === 'bad'
+      ? `数据异常：${dataHealthIssues.slice(0, 6).join('；')}${dataHealthIssues.length > 6 ? ` 等 ${dataHealthIssues.length} 项` : ''}（点开查看）`
+      : dataHealth === 'warn'
+        ? `数据待更新：${dataHealthIssues.slice(0, 6).join('；')}${dataHealthIssues.length > 6 ? ` 等 ${dataHealthIssues.length} 项` : ''}（点开查看）`
+        : '数据接口与纪律（当前数据健康）';
   return (
-    <header className="flex items-center justify-between gap-8 px-6 py-3.5 bg-[#0D131F] border-b border-slate-800 text-slate-200">
+    <header className="flex items-center justify-between gap-4 xl:gap-6 px-5 py-3.5 bg-[#0D131F] border-b border-slate-800 text-slate-200">
       {/* Zone 1: Brand Wordmark (Single text element, strict display face) */}
       <div className="flex items-center gap-3 shrink-0">
         <a 
@@ -57,11 +79,12 @@ export const Header: React.FC<HeaderProps> = ({
         >
           SYSTEMATIC WORKBENCH
         </a>
-        <span className="text-xs text-slate-500 hidden sm:inline">· 100万卡弗模型 · A股与ETF专属</span>
+        <span className="text-xs text-slate-500 hidden xl:inline">· 100万卡弗模型 · A股与ETF专属</span>
       </div>
 
-      {/* Zone 2: Navigation Links (Single line, whitespace-nowrap) */}
-      <nav className="hidden lg:flex items-center gap-6 text-xs font-medium text-slate-400">
+      {/* Zone 2: Navigation Links —— 4 个主导航（2026-12-07 由 8 项收口；
+          数据接口/系统文档改用 Zone 3 图标进入，params 见 types/navigation.ts） */}
+      <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs font-medium text-slate-400">
         <button
           onClick={() => onTabChange('sizer')}
           className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
@@ -69,37 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <BarChart3 className="w-3.5 h-3.5" />
-          <span>波动率定仓工作台</span>
-        </button>
-
-        <button
-          onClick={() => onTabChange('analytics')}
-          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
-            activeTab === 'analytics' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
-          }`}
-        >
-          <Radar className="w-3.5 h-3.5 text-emerald-400" />
-          <span>标的多维深度投研</span>
-        </button>
-
-        <button
-          onClick={() => onTabChange('strategy')}
-          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
-            activeTab === 'strategy' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>A股&ETF定制策略</span>
-        </button>
-
-        <button
-          onClick={() => onTabChange('execution')}
-          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 relative ${
-            activeTab === 'execution' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
-          }`}
-        >
-          <FileCheck className="w-3.5 h-3.5" />
-          <span>日频调仓执行单</span>
+          <span>定仓与调仓</span>
           {pendingTradeCount > 0 && (
             <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${
               hasBufferBreach
@@ -112,23 +105,23 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <button
+          onClick={() => onTabChange('analytics')}
+          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
+            activeTab === 'analytics' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
+          }`}
+        >
+          <Radar className="w-3.5 h-3.5 text-emerald-400" />
+          <span>标的深度</span>
+        </button>
+
+        <button
           onClick={() => onTabChange('backtest')}
           className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
             activeTab === 'backtest' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
           }`}
         >
           <LineChart className="w-3.5 h-3.5" />
-          <span>历史回测沙盘</span>
-        </button>
-
-        <button
-          onClick={() => onTabChange('adapter')}
-          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
-            activeTab === 'adapter' ? 'text-white border-b-2 border-emerald-500 font-semibold' : 'hover:text-slate-200'
-          }`}
-        >
-          <Database className="w-3.5 h-3.5" />
-          <span>A股数据接口与纪律</span>
+          <span>历史回测</span>
         </button>
 
         <button
@@ -138,17 +131,7 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <Scale className="w-3.5 h-3.5 text-emerald-400" />
-          <span>实盘持仓诊断(A/B)</span>
-        </button>
-
-        <button
-          onClick={() => onTabChange('docs')}
-          className={`flex items-center gap-1.5 whitespace-nowrap transition-colors py-1 ${
-            activeTab === 'docs' ? 'text-white border-b-2 border-indigo-400 font-semibold' : 'hover:text-indigo-300'
-          }`}
-        >
-          <BookOpen className="w-3.5 h-3.5 text-indigo-400" />
-          <span>系统文档与架构指南</span>
+          <span>自选组合</span>
         </button>
       </nav>
 
@@ -157,12 +140,13 @@ export const Header: React.FC<HeaderProps> = ({
         {/* 卡弗调仓缓冲带边界触发闪烁标记 */}
         {hasBufferBreach ? (
           <button
-            onClick={() => onTabChange('execution')}
+            onClick={onOpenExecution}
             title={`卡弗缓冲带触发：${breachedNames.join('、')}`}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-300 bg-amber-950/90 hover:bg-amber-900 border border-amber-500/70 rounded animate-pulse transition-all shadow-md shadow-amber-950/60 whitespace-nowrap cursor-pointer"
           >
             <BellRing className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-bounce" />
-            <span>缓冲带触发 · 建议调仓 ({pendingTradeCount}只)</span>
+            <span className="hidden 2xl:inline">缓冲带触发 · 建议调仓</span>
+            <span>({pendingTradeCount}只)</span>
           </button>
         ) : (
           <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-slate-400 font-mono px-2.5 py-1 bg-slate-900/60 rounded border border-slate-800">
@@ -172,14 +156,14 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {latestTradeDate && (
-          <div className="hidden lg:flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 bg-slate-900/90 rounded border border-slate-700/70 text-slate-300">
+          <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 bg-slate-900/90 rounded border border-slate-700/70 text-slate-300">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span className="text-slate-400">行情至:</span>
             <span className="text-emerald-400 font-semibold">{latestTradeDate}</span>
           </div>
         )}
 
-        <div className="hidden 2xl:flex items-center gap-1.5 text-[11px] text-emerald-400 font-mono px-2.5 py-1 bg-emerald-950/40 rounded border border-emerald-800/40">
+        <div className="hidden min-[1800px]:flex items-center gap-1.5 text-[11px] text-emerald-400 font-mono px-2.5 py-1 bg-emerald-950/40 rounded border border-emerald-800/40">
           <span>🛡️ 杠杆上限 ≤{maxLeverageLimitPct}%</span>
         </div>
 
@@ -204,6 +188,33 @@ export const Header: React.FC<HeaderProps> = ({
           <PlusCircle className="w-3.5 h-3.5" />
           <span>添加A股/ETF</span>
         </button>
+
+        {/* 次级入口：数据接口（带健康点）/ 系统文档。收成图标后 main 导航只剩 4 项。 */}
+        <div className="flex items-center gap-0.5 pl-1.5 border-l border-slate-800">
+          <button
+            onClick={() => onTabChange('adapter')}
+            title={healthTitle}
+            className={`relative p-1.5 rounded border transition-colors cursor-pointer ${
+              activeTab === 'adapter'
+                ? 'bg-slate-800 text-white border-slate-600'
+                : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <Database className="w-4 h-4" />
+            <span className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full ${healthDotClass}`} />
+          </button>
+          <button
+            onClick={() => onTabChange('docs')}
+            title="系统文档与架构指南"
+            className={`p-1.5 rounded border transition-colors cursor-pointer ${
+              activeTab === 'docs'
+                ? 'bg-slate-800 text-white border-slate-600'
+                : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-indigo-300 hover:border-slate-700'
+            }`}
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </header>
   );

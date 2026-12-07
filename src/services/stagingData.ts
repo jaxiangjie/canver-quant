@@ -123,6 +123,25 @@ function defaultSettledEndDate(now: Date = new Date()): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * 腾讯 end 槽是「不含当日」语义，且**逐标的不一致**（2026-12-07 实测，同一个
+ * `param=<sym>,day,,2026-12-07,640,hfq`）：
+ *   - 601919 / 000333 / 510300 → 末根 2026-12-04（12-07 被排除）
+ *   - 512660 / 511260 / 513100 / 601088 → 末根 2026-12-07（含当日）
+ * 后果：日线增量同步把闸门日（最近已收盘工作日）当 end 传进去时，一半标的**永远拿不到当天那根**
+ * → appended=0 → 被报成 up-to-date，盘上 K 线静默落后一天（12 只腿实测停在 12-04）。
+ *
+ * 修法：查询一律按 end+1 个自然日发起。对「含当日」那批无副作用（次日无 bar），
+ * 对「不含当日」那批刚好把闸门日补回来。⚠️ 仍显式给 end（绝不传空）——空 end 会退回
+ * 实时快照模式，当天 hfq 未定稿（2026-11-17 P0，见 initialEndDate 注释）。
+ */
+function exclusiveEndToInclusive(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return dateStr;
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
 export async function fetchTencentHfqDaily(
   code: string,
   maxBars = 12000,
@@ -159,7 +178,7 @@ export async function fetchTencentHfqDaily(
       'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get',
       'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get',
     ];
-    const query = `${symbol},day,,${endDate},${PAGE},hfq`;
+    const query = `${symbol},day,,${exclusiveEndToInclusive(endDate)},${PAGE},hfq`;
     // 每页 15s 超时；跨入口共重试 2 轮（tribunal G2c8：旧版一次 5xx/超时就抛错，
     // 已收集的全部 bars 随内存一起丢弃，用户只能整轮重拉）
     let res: Response | null = null;
@@ -479,7 +498,9 @@ export async function writeBarsJsonToParquet(
     localAppData ? path.join(localAppData, 'Programs', 'Python', 'Python313', 'python.exe') : '',
   ].filter(Boolean) as string[];
   const SPAWN_TIMEOUT_MS = 120000;
-  let lastErr = '';
+  // 逐个记录失败原因（2026-12-07）：旧版只留 lastErr，把 'python' 的
+  // `ModuleNotFoundError: pyarrow` 覆盖掉，最终只看到最后一个候选的 exit 码，无法定位。
+  const errs: string[] = [];
   for (const py of candidates) {
     const outcome = await new Promise<{ ok: boolean; err: string }>((resolve) => {
       try {
@@ -513,9 +534,9 @@ export async function writeBarsJsonToParquet(
       }
     });
     if (outcome.ok) return;
-    lastErr = `${py} → ${outcome.err}`;
+    errs.push(`${py} → ${outcome.err}`);
   }
-  throw new Error(`staging_to_parquet.py 全部候选解释器失败：${lastErr}`);
+  throw new Error(`staging_to_parquet.py 全部候选解释器失败：${errs.join(' ｜ ')}`);
 }
 
 /** staging bars → 统一池 parquet（pyarrow，schema 与底座完全一致），成功返回 true */

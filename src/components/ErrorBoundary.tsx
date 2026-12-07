@@ -4,6 +4,12 @@ interface Props {
   children: React.ReactNode;
   /** 边界名（用于提示用户哪个模块挂了） */
   name?: string;
+  /**
+   * 重置键（2026-12-07）：值变化时自动清除 error 态。
+   * 旧实现只在挂载时初始化 state，一旦某个面板抛错进入错误页，切到别的 tab 仍显示错误页
+   * （用户必须手动点「重试载入」）。传 activeTab 即可做到「换个页面就恢复」。
+   */
+  resetKey?: string;
 }
 
 interface State {
@@ -29,6 +35,12 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error(`[ErrorBoundary${this.props.name ? ' ' + this.props.name : ''}]`, error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: Props) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
   }
 
   private handleReload = () => {

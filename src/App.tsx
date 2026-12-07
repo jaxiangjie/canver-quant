@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import { 
   AShareInstrument, 
   CarverSettings 
@@ -11,13 +11,15 @@ import {
 import { computeUniverseCorrelationMatrix } from './services/correlationEngine';
 import { AShareDataService, barSyncNotice } from './services/apiClient';
 import { Header } from './components/Header';
+import type { TabId, SizerView, DataHealth } from './types/navigation';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PortfolioSummary } from './components/PortfolioSummary';
 import { CarverPositionSizer } from './components/CarverPositionSizer';
 import { AddInstrumentModal } from './components/AddInstrumentModal';
 
 // 代码分割 (Code-splitting)：非首屏重度面板采用懒加载，大幅缩减首屏单体 JS 体积
-const StrategyAnalysisPanel = lazy(() => import('./components/StrategyAnalysisPanel').then(m => ({ default: m.StrategyAnalysisPanel })));
+// 2026-12-07 导航收口：原「A股&ETF定制策略」页已整页删除（其估值/标量/基本面展示由「标的深度」覆盖，
+// 且两页各自维护 selectedId 会导致左右选择器不同步）。原页独有的「EWMAC 三周期分解」已搬进标的深度。
 const RebalanceExecutionPanel = lazy(() => import('./components/RebalanceExecutionPanel').then(m => ({ default: m.RebalanceExecutionPanel })));
 const BacktestSandbox = lazy(() => import('./components/BacktestSandbox').then(m => ({ default: m.BacktestSandbox })));
 const DataAdapterConsole = lazy(() => import('./components/DataAdapterConsole').then(m => ({ default: m.DataAdapterConsole })));
@@ -29,6 +31,24 @@ const DocumentationCenter = lazy(() => import('./components/DocumentationCenter'
 import { DEFAULT_BUNDLES, BALANCED9_ID, resolveUniverseDetailed, InstrumentBundle } from './services/bundles';
 import { IMPORTED_BUNDLE_ID } from './services/customPortfolioStore';
 import { BundleSelector } from './components/BundleSelector';
+
+// 各 tab 的展示名（ErrorBoundary 报错时告诉用户是哪个模块挂了）
+const TAB_LABEL: Record<TabId, string> = {
+  sizer: '定仓与调仓',
+  analytics: '标的深度',
+  backtest: '历史回测',
+  portfolio: '自选组合',
+  adapter: '数据接口与纪律',
+  docs: '系统文档',
+};
+
+// 懒加载面板的统一骨架占位（固定高度，避免切视图时页面高度跳动）
+const PanelLoading = () => (
+  <div className="flex flex-col items-center justify-center min-h-[60vh] p-16 text-slate-400 font-mono gap-3">
+    <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+    <span className="text-xs">按需载入模块资源...</span>
+  </div>
+);
 
 // 2026-11-26：内置 balanced9 组合成分整体更换（旧9腿ETF → 新9腿股债金）。
 // v1 → v2 让存量浏览器以代码内 DEFAULT_BUNDLES 为准，但**必须迁移 v1 里的自定义/导入组合**
@@ -92,7 +112,10 @@ function persistActiveId(id: string) {
 export default function App() {
   const [universe, setUniverse] = useState<AShareInstrument[]>([]);
   const [settings, setSettings] = useState<CarverSettings>(DEFAULT_CARVER_SETTINGS);
-  const [activeTab, setActiveTab] = useState<'sizer' | 'analytics' | 'strategy' | 'execution' | 'backtest' | 'adapter' | 'portfolio' | 'docs'>('sizer');
+  // 导航收口（2026-12-07）：8 项 → 4 项主导航 + 2 个图标入口（adapter/docs 仍可达）。
+  // sizerView 决定「定仓与调仓」页内部显示定仓表还是执行单（分段控件，不是第三层 tab）。
+  const [activeTab, setActiveTab] = useState<TabId>('sizer');
+  const [sizerView, setSizerView] = useState<SizerView>('plan');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -159,6 +182,38 @@ export default function App() {
   );
   const activeUniverse = activeUniverseResolution.universe;
   const droppedLegs = activeUniverseResolution.dropped;
+
+  // 数据健康度（2026-12-07）：给 Header 的「数据接口」齿轮提供红/黄/绿点。
+  // 不发新请求，全部复用已加载字段：
+  //   bad  = 当前组合有腿不在池中（引擎会按绝对预算低配，钱只投了一半）
+  //   warn = 池内有兜底/合成数据，或末根 K 线落后于全池最新交易日（拿旧 K 线调仓是已知高风险）
+  // 刻意不按「距今几天」判断 —— 春节/长假会误报。
+  // 同时产出 issues 明细：健康点不能只说「异常」而不说「谁异常」，否则用户只能一只只翻。
+  const healthState = useMemo(() => {
+    if (droppedLegs.length > 0) {
+      return { level: 'bad' as DataHealth, issues: [`组合缺腿：${droppedLegs.join('、')}`] };
+    }
+    const issues: string[] = [];
+    for (const i of universe) {
+      const code = (i.code || i.id || '').split('.')[0];
+      // ⚠️ 不能用 syntheticBars 判「有没有真数据」（2026-12-07 实测）：浏览器里的 bars 本来就是
+      // 服务端瘦身后兜底合成的，所以 syntheticBars 对**每一只**都是 true（语义是「前端 bars 是合成的」，
+      // 不是「没有真实 K 线」）。真判据是 barsCount（服务端真实根数）与 dataSource。
+      if (i.dataSource === 'fallback' || (i.barsCount ?? 0) < 20) {
+        issues.push(`${code} 无真实K线`);
+      } else if (i.lastBarDate && latestTradeDate && i.lastBarDate !== latestTradeDate) {
+        issues.push(`${code} 末根 ${i.lastBarDate}`);
+      }
+    }
+    return { level: (issues.length ? 'warn' : 'ok') as DataHealth, issues };
+  }, [universe, droppedLegs, latestTradeDate]);
+  const dataHealth: DataHealth = healthState.level;
+
+  // 缓冲带告警 CTA / 深度页「去调仓」按钮的统一落点：定仓页 + 执行单视图
+  const openExecution = useCallback(() => {
+    setSizerView('exec');
+    setActiveTab('sizer');
+  }, []);
 
   // 真实相关性输入（2026-10-15）：浏览器 universe 的 bars 是合成的（服务端瘦身只下发 barsCount），
   // correlationEngine 会把标的全部 filter 掉 → IDM 静默退化成 1.00、ρ 退化成 0
@@ -355,6 +410,9 @@ export default function App() {
       <Header
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        onOpenExecution={openExecution}
+        dataHealth={dataHealth}
+        dataHealthIssues={healthState.issues}
         pendingTradeCount={summary.pendingTradeCount}
         hasBufferBreach={hasBufferBreach}
         breachedNames={breachedNames}
@@ -408,79 +466,125 @@ export default function App() {
             </div>
           </div>
         )}
-        {activeTab === 'sizer' && (
-          <CarverPositionSizer
-            universe={activeUniverse}
-            positions={positions}
-            settings={settings}
-            effectiveIDM={summary.carverIDM}
-            onUpdateSettings={handleUpdateSettings}
-            onUpdateInstrumentWeight={handleUpdateInstrumentWeight}
-            onUpdateCurrentShares={handleUpdateCurrentShares}
-            onDeleteInstrument={handleDeleteInstrument}
-          />
-        )}
+        {/* 主工作区块。ErrorBoundary 用 resetKey 在切 tab 时清错——旧版一旦进入 error 态
+            就永久卡住，切到别的 tab 还是错误页（既有隐性 bug）。
+            各分支共用一个 Suspense：同一时刻只渲染一个分支，不存在骨架交替闪烁。 */}
+        <ErrorBoundary name={TAB_LABEL[activeTab]} resetKey={activeTab}>
+          {activeTab === 'sizer' && (
+            <div className="flex flex-col">
+              {/* 页内视图切换：定仓表 / 调仓执行单。分段控件，不是第三层 tab 条。 */}
+              <div className="px-6 pt-5 flex flex-wrap items-center gap-3">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-900/70 border border-slate-800 rounded-lg text-xs">
+                  <button
+                    onClick={() => setSizerView('plan')}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                      sizerView === 'plan'
+                        ? 'bg-emerald-600 text-white font-semibold shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    定仓表
+                  </button>
+                  <button
+                    onClick={() => setSizerView('exec')}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      sizerView === 'exec'
+                        ? 'bg-emerald-600 text-white font-semibold shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    调仓执行单
+                    {summary.pendingTradeCount > 0 && (
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${
+                          hasBufferBreach
+                            ? 'bg-amber-500/30 text-amber-100 border-amber-500/60 font-bold'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {summary.pendingTradeCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  {sizerView === 'plan'
+                    ? '全标的的目标仓位与参数；目标股数由引擎按标量 × 波动率预算计算'
+                    : '只列超出 12% 缓冲带、需要下单的标的（带内不动）'}
+                </span>
+              </div>
 
-        <ErrorBoundary name="定仓工作台模块">
-        <Suspense fallback={
-          <div className="flex flex-col items-center justify-center min-h-[60vh] p-16 text-slate-400 font-mono gap-3">
-            <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-            <span className="text-xs">按需载入模块资源...</span>
-          </div>
-        }>
+              {sizerView === 'plan' ? (
+                <CarverPositionSizer
+                  universe={activeUniverse}
+                  positions={positions}
+                  settings={settings}
+                  effectiveIDM={summary.carverIDM}
+                  onUpdateSettings={handleUpdateSettings}
+                  onUpdateInstrumentWeight={handleUpdateInstrumentWeight}
+                  onUpdateCurrentShares={handleUpdateCurrentShares}
+                  onDeleteInstrument={handleDeleteInstrument}
+                />
+              ) : (
+                <Suspense fallback={<PanelLoading />}>
+                  <RebalanceExecutionPanel
+                    positions={positions}
+                    settings={settings}
+                    onExecuteRebalance={handleExecuteRebalance}
+                  />
+                </Suspense>
+              )}
+            </div>
+          )}
+
           {activeTab === 'analytics' && (
-            <InstrumentDeepAnalysisPanel
-              universe={activeUniverse}
-              positions={positions}
-              settings={settings}
-              onNavigateToExecution={() => setActiveTab('execution')}
-            />
-          )}
-
-          {activeTab === 'strategy' && (
-            <StrategyAnalysisPanel
-              universe={activeUniverse}
-            />
-          )}
-
-          {activeTab === 'execution' && (
-            <RebalanceExecutionPanel
-              positions={positions}
-              settings={settings}
-              onExecuteRebalance={handleExecuteRebalance}
-            />
+            <Suspense fallback={<PanelLoading />}>
+              <InstrumentDeepAnalysisPanel
+                universe={activeUniverse}
+                positions={positions}
+                settings={settings}
+                onNavigateToExecution={openExecution}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'backtest' && (
-            <BacktestSandbox
-              universe={activeUniverse}
-              settings={settings}
-              summary={summary}
-            />
+            <Suspense fallback={<PanelLoading />}>
+              <BacktestSandbox
+                universe={activeUniverse}
+                settings={settings}
+                summary={summary}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'adapter' && (
-            <DataAdapterConsole
-              universe={universe}
-              onUniverseUpdated={setUniverse}
-              latestTradeDate={latestTradeDate}
-              onSyncLatest={handleSyncLatest}
-              isSyncingLatest={isSyncingLatest}
-            />
+            <Suspense fallback={<PanelLoading />}>
+              <DataAdapterConsole
+                universe={universe}
+                onUniverseUpdated={setUniverse}
+                latestTradeDate={latestTradeDate}
+                onSyncLatest={handleSyncLatest}
+                isSyncingLatest={isSyncingLatest}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'portfolio' && (
-            <CustomPortfolioDiagnosticPanel
-              universe={universe}
-              settings={settings}
-              onImportToMain={handleImportToMain}
-            />
+            <Suspense fallback={<PanelLoading />}>
+              <CustomPortfolioDiagnosticPanel
+                universe={universe}
+                settings={settings}
+                onImportToMain={handleImportToMain}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'docs' && (
-            <DocumentationCenter />
+            <Suspense fallback={<PanelLoading />}>
+              <DocumentationCenter />
+            </Suspense>
           )}
-        </Suspense>
         </ErrorBoundary>
       </main>
 
