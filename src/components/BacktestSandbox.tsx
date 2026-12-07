@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { AShareInstrument, BacktestDataPoint, CarverSettings, PortfolioSummaryStats } from '../types/ashare';
 import { DEFAULT_CARVER_SETTINGS } from '../services/carverEngine';
 import { runRealBacktest, BacktestMetrics } from '../services/backtestEngine';
@@ -94,6 +94,56 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
     };
   }, [universe]);
 
+  // 基准补齐（2026-12-02）：universe 不含 510300 时单独拉一份。
+  // 不补的话引擎会退化到 universe[0]——九腿组合的「沪深300」实际画成红利低波ETF。
+  const [benchmark, setBenchmark] = useState<AShareInstrument | null>(null);
+  useEffect(() => {
+    const inUni = (Array.isArray(universe) ? universe : []).find((i) => i?.code?.startsWith('510300'));
+    if (inUni) {
+      setBenchmark(inUni);
+      return;
+    }
+    let cancelled = false;
+    AShareDataService.fetchInstrumentBars('510300.SH')
+      .then((rows) => {
+        const bars = (rows || []) as any[];
+        if (cancelled || bars.length < 2) return;
+        const last = bars[bars.length - 1];
+        const prev = bars[bars.length - 2];
+        setBenchmark({
+          id: '510300.SH',
+          code: '510300.SH',
+          name: '沪深300ETF',
+          category: 'broad_etf',
+          isETF: true,
+          isT0: false,
+          stampDutyExempt: true,
+          currentPrice: last.close,
+          preClose: prev.close,
+          changePct: prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0,
+          dailyATR: last.atr20 ?? last.close * 0.02,
+          annualizedVol: 0.2,
+          dataSource: 'parquet',
+          syntheticBars: false,
+          bars,
+          riskBudgetWeight: 0,
+          barsCount: bars.length,
+          lastBarDate: last.tradeDate,
+        } as AShareInstrument);
+      })
+      .catch((err) => {
+        console.warn('[backtest] 基准 510300 加载失败，基准列将显示为空:', err);
+        if (!cancelled) setBenchmark(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [universe]);
+
+  // 回测区间（2026-12-02）：空 = 全历史。只约束净值区间，不截断 bars（标量依赖 128 日慢线）。
+  const [rangeStart, setRangeStart] = useState<string>('');
+  const [rangeEnd, setRangeEnd] = useState<string>('');
+
   // 真实回测：基于 parquet 后复权日线跑 walk-forward 月度再平衡，universe/参数变化时重算
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +157,9 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
         const { series, metrics: m } = runRealBacktest(barsUniverse, settings, {
           advCapRatio,
           stressLevel,
+          benchmark: benchmark ?? undefined,
+          startDate: rangeStart || undefined,
+          endDate: rangeEnd || undefined,
         });
         if (!cancelled) {
           setDataPoints(series);
@@ -127,7 +180,48 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [barsUniverse, barsLoading, advCapRatio, stressLevel, settings]);
+  }, [barsUniverse, barsLoading, advCapRatio, stressLevel, settings, benchmark, rangeStart, rangeEnd]);
+
+  // 分年拆解（2026-12-02）：直接复用已有 series，零新增请求。
+  // 年收益 = 本年最后交易日净值 / 上年最后交易日净值 - 1（跨年不漏掉首日涨幅）。
+  const yearlyStats = useMemo(() => {
+    type Row = { year: number; carver: number; equalWeight: number; benchmark: number; mdd: number };
+    if (dataPoints.length < 2) return [] as Row[];
+    const out: Row[] = [];
+    let prevC = dataPoints[0].carverStrategyEquity;
+    let prevE = dataPoints[0].equalWeightEquity;
+    let prevB = dataPoints[0].csi300Equity;
+    let year = Number(String(dataPoints[0].date).slice(0, 4));
+    let startC = prevC, startE = prevE, startB = prevB;
+    let peak = prevC, mdd = 0;
+    for (let i = 1; i < dataPoints.length; i++) {
+      const p = dataPoints[i];
+      const y = Number(String(p.date).slice(0, 4));
+      if (y !== year) {
+        out.push({
+          year,
+          carver: startC > 0 ? (prevC / startC - 1) * 100 : 0,
+          equalWeight: startE > 0 ? (prevE / startE - 1) * 100 : 0,
+          benchmark: startB > 0 ? (prevB / startB - 1) * 100 : 0,
+          mdd,
+        });
+        year = y; startC = prevC; startE = prevE; startB = prevB;
+        peak = prevC; mdd = 0;
+      }
+      if (p.carverStrategyEquity > peak) peak = p.carverStrategyEquity;
+      const dd = peak > 0 ? (p.carverStrategyEquity / peak - 1) * 100 : 0;
+      if (dd < mdd) mdd = dd;
+      prevC = p.carverStrategyEquity; prevE = p.equalWeightEquity; prevB = p.csi300Equity;
+    }
+    out.push({
+      year,
+      carver: startC > 0 ? (prevC / startC - 1) * 100 : 0,
+      equalWeight: startE > 0 ? (prevE / startE - 1) * 100 : 0,
+      benchmark: startB > 0 ? (prevB / startB - 1) * 100 : 0,
+      mdd,
+    });
+    return out;
+  }, [dataPoints]);
 
   // Draw Equity Curve Canvas
   useEffect(() => {
@@ -466,6 +560,51 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
               正在加载真实 K 线（服务端不随接口下发 bars，回测需要全历史）…
             </div>
           )}
+          {/* 回测区间（2026-12-02）：只约束净值区间，不截断 bars——标量依赖 128 日慢线 */}
+          <div className="flex flex-wrap items-center gap-2 p-3 bg-slate-900/60 border border-slate-800 rounded-lg text-xs">
+            <span className="text-slate-400 font-semibold">回测区间</span>
+            <input
+              type="date"
+              value={rangeStart}
+              onChange={(e) => setRangeStart(e.target.value)}
+              className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono text-[11px]"
+            />
+            <span className="text-slate-600">→</span>
+            <input
+              type="date"
+              value={rangeEnd}
+              onChange={(e) => setRangeEnd(e.target.value)}
+              className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono text-[11px]"
+            />
+            <button
+              onClick={() => { setRangeStart(''); setRangeEnd(''); }}
+              className={`px-2.5 py-1 rounded transition-colors ${!rangeStart && !rangeEnd ? 'bg-slate-700 text-white font-semibold' : 'bg-slate-800/80 text-slate-400 hover:text-white'}`}
+            >
+              全历史
+            </button>
+            {([
+              ['2020', '2020-01-01', '2020-12-31'],
+              ['2022', '2022-01-01', '2022-12-31'],
+              ['近3年', '2023-12-01', ''],
+              ['近5年', '2021-12-01', ''],
+            ] as [string, string, string][]).map(([label, s, e]) => (
+              <button
+                key={label}
+                onClick={() => { setRangeStart(s); setRangeEnd(e); }}
+                className={`px-2.5 py-1 rounded transition-colors ${
+                  rangeStart === s && rangeEnd === e
+                    ? 'bg-emerald-700 text-white font-semibold'
+                    : 'bg-slate-800/80 text-slate-400 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="ml-auto text-[11px] text-slate-500 font-mono">
+              {metrics ? `${metrics.startDate} ~ ${metrics.endDate}` : '—'}
+            </span>
+          </div>
+
           {/* 真实回测绩效指标对比卡（基于 parquet 后复权日线） */}
           {metrics && (
             <div className="p-4 bg-slate-900/80 border border-emerald-900/50 rounded-lg">
@@ -482,7 +621,12 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
                 <div className="text-slate-400 font-sans pl-1">指标</div>
                 <div className="text-center font-semibold text-emerald-400">卡弗策略</div>
                 <div className="text-center font-semibold text-cyan-400">等权重</div>
-                <div className="text-center font-semibold text-rose-400">沪深300</div>
+                <div
+                  className="text-center font-semibold text-rose-400"
+                  title={metrics.benchmarkAvailable ? `对照基准：${metrics.benchmarkName}` : '未加载到基准，该列不参与比较'}
+                >
+                  {metrics.benchmarkAvailable ? '沪深300' : '无基准'}
+                </div>
                 {[
                   ['累计收益 %', 'totalReturnPct'],
                   ['年化 CAGR %', 'cagrPct'],
@@ -496,7 +640,50 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
                     <div className="text-slate-300 font-sans py-1 border-t border-slate-800">{label}</div>
                     <div className="text-center font-mono py-1 border-t border-slate-800 text-white">{metrics.carver[key as keyof typeof metrics.carver]}</div>
                     <div className="text-center font-mono py-1 border-t border-slate-800 text-slate-200">{metrics.equalWeight[key as keyof typeof metrics.equalWeight]}</div>
-                    <div className="text-center font-mono py-1 border-t border-slate-800 text-slate-200">{metrics.csi300[key as keyof typeof metrics.csi300]}</div>
+                    <div className="text-center font-mono py-1 border-t border-slate-800 text-slate-200">
+                      {metrics.benchmarkAvailable ? (metrics.csi300[key as keyof typeof metrics.csi300] as any) : '—'}
+                    </div>
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 分年拆解（2026-12-02）：不用切换区间就能看逐年表现 */}
+          {yearlyStats.length > 1 && (
+            <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-lg">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <BarChart2 className="w-4 h-4 text-slate-400" />
+                  分年收益拆解
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  年收益按上年末净值起算 · 回撤为年内峰值回撤
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-2 text-xs">
+                <div className="text-slate-400 font-sans pl-1">年份</div>
+                <div className="text-center font-semibold text-emerald-400">卡弗策略</div>
+                <div className="text-center font-semibold text-cyan-400">等权重</div>
+                <div className="text-center font-semibold text-rose-400">
+                  {metrics?.benchmarkAvailable ? '沪深300' : '无基准'}
+                </div>
+                <div className="text-center font-semibold text-amber-400">年内回撤</div>
+                {yearlyStats.map((r) => (
+                  <React.Fragment key={r.year}>
+                    <div className="text-slate-300 font-mono py-1 border-t border-slate-800 pl-1">{r.year}</div>
+                    <div className={`text-center font-mono py-1 border-t border-slate-800 ${r.carver >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {r.carver >= 0 ? '+' : ''}{r.carver.toFixed(1)}%
+                    </div>
+                    <div className={`text-center font-mono py-1 border-t border-slate-800 ${r.equalWeight >= 0 ? 'text-slate-200' : 'text-slate-400'}`}>
+                      {r.equalWeight >= 0 ? '+' : ''}{r.equalWeight.toFixed(1)}%
+                    </div>
+                    <div className="text-center font-mono py-1 border-t border-slate-800 text-slate-300">
+                      {metrics?.benchmarkAvailable ? `${r.benchmark >= 0 ? '+' : ''}${r.benchmark.toFixed(1)}%` : '—'}
+                    </div>
+                    <div className="text-center font-mono py-1 border-t border-slate-800 text-amber-400/90">
+                      {r.mdd.toFixed(1)}%
+                    </div>
                   </React.Fragment>
                 ))}
               </div>

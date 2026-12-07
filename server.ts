@@ -7,7 +7,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const isDev = process.env.NODE_ENV !== 'production';
-const port = isDev ? 3000 : parseInt(process.env.PORT || '3000', 10);
+// 2026-12-02：dev 也允许 PORT 覆盖。3000 被别的项目（Multi-Space-Rag 的 Vite）长期占用时，
+// 旧写法硬编码 3000 → 启动即 EADDRINUSE，只能去杀别人的进程；现在 PORT=3100 即可换端口。
+// 2026-12-04：默认端口改为 3100。3000 上那台 Vite 对**任何路径**都回 200（SPA fallback），
+// 于是"健康检查通了就打开浏览器"会把别人的项目当成工作台打开；换默认端口 + 脚本按响应体
+// 内容校验（而非状态码），两头堵住这个误判。
+const port = parseInt(process.env.PORT || '3100', 10);
 
 const app = express();
 

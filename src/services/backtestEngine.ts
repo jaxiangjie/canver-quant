@@ -11,6 +11,10 @@ export interface BacktestMetrics {
   rebalanceCount: number;
   stressLevel: string;
   advCapRatio: number;
+  /** 实际用作对照的基准名称（2026-12-02 新增：原来会静默退化到 universe[0] 冒充沪深300） */
+  benchmarkName: string;
+  /** 是否真的取到了基准；false 时 csi300 三列为占位 0，UI 必须显示「—」而不是 0.00% */
+  benchmarkAvailable: boolean;
 }
 
 export interface StrategyMetrics {
@@ -28,6 +32,18 @@ export interface RunBacktestOptions {
   advCapRatio?: number;     // 5日ADV单日调仓上限比例 (默认 0.20)
   stressLevel?: 'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH';
   minHistoryBars?: number;  // 标的进入回测所需最少历史根数 (默认 252)
+  /**
+   * 对照基准（2026-12-02）。不传时按 510300 → broad_etf 顺序在 universe 内查找；
+   * 都找不到就标记「无基准」，绝不再拿 universe[0] 冒充沪深300
+   * （旧行为会让九腿组合的「沪深300」实际画成红利低波ETF）。
+   */
+  benchmark?: AShareInstrument;
+  /**
+   * 回测区间（2026-12-02）。只截取净值区间，**不截断 bars**——
+   * 标量依赖 128 日慢线，bar 被截断会导致 minHistoryBars 不足、整段回测归零。
+   */
+  startDate?: string;
+  endDate?: string;
 }
 
 const TRADING_DAYS = 250;
@@ -203,8 +219,35 @@ export function runRealBacktest(
   // 渐进入池：从最早有足够历史的标的处开始回测，其余标的达到 minHist 后自动加入。
   // 旧实现取 max(activeFrom)，导致最晚上市的标的（如 513180 恒生科技）把回测起点整体拖后，
   // 早期标的（如 510300 自 2013 起）的历史被白白丢弃，样本期被无谓截断。
-  const startIdx = Math.max(0, Math.min(...activeFrom));
-  if (startIdx < 0 || startIdx >= unionDates.length - 1) {
+  //
+  // 基准优先级（2026-12-02）：显式传入 → universe 内 510300 → universe 内宽基 → 无基准。
+  // 旧实现末尾有 `|| safeUniverse[0]`，九腿这类不含宽基的组合会把「沪深300」静默画成第一只腿
+  // （实测 2020 年显示 +8.67%、2022 年 +1.12%，实际是红利低波ETF），超额收益全盘失真。
+  // 解析必须早于 startIdx：基准要覆盖整个回测期，两条曲线才可比。
+  const csiInst =
+    options.benchmark && !options.benchmark.syntheticBars && options.benchmark.bars?.length
+      ? options.benchmark
+      : safeUniverse.find((i) => i.code.startsWith('510300')) ??
+        safeUniverse.find((i) => i.category === 'broad_etf') ??
+        null;
+  const csiFirstIdx = csiInst && csiInst.bars.length ? unionDates.findIndex((d) => d >= csiInst.bars[0].tradeDate) : -1;
+
+  let startIdx = Math.max(0, Math.min(...activeFrom));
+  // 基准约束：基准上市晚于策略腿时，回测起点对齐到基准首日。
+  // 九腿组合 union 从 2007 起（神华），而 510300 自 2013 才有——不对齐就会出现
+  // 「策略跑了 2008-2012 五年、基准一动没动」，基准收益被平坦期稀释。
+  if (csiFirstIdx > startIdx) startIdx = csiFirstIdx;
+
+  // 用户指定回测起点：只前移起点，不删历史（128 日慢线仍需前置数据）
+  if (options.startDate) {
+    const si = unionDates.findIndex((d) => d >= options.startDate!);
+    if (si > startIdx) startIdx = si;
+  }
+  // 回测终点（不含）：找不到比 endDate 更晚的日期就跑到最后
+  const endIdxRaw = options.endDate ? unionDates.findIndex((d) => d > options.endDate!) : -1;
+  const endIdx = endIdxRaw > 0 ? endIdxRaw : unionDates.length;
+
+  if (startIdx < 0 || startIdx >= endIdx - 1) {
     return { series: points, metrics: emptyMetrics(stressLevel, advCapRatio), valuationTiltTriggers: 0 };
   }
 
@@ -213,19 +256,31 @@ export function runRealBacktest(
   // 估值历史（闸门④）：指数 pe/pb 月频回补 + 每日快照，用于 as-of 分位注入
   const valuationSeriesMap = loadValuationSeries();
   let valuationTiltTriggers = 0;
-  const csiInst = safeUniverse.find(i => i.code.startsWith('510300')) || safeUniverse.find(i => i.category === 'broad_etf') || safeUniverse[0];
-  const csiIdx = safeUniverse.indexOf(csiInst);
+  const csiIdx = csiInst ? safeUniverse.indexOf(csiInst) : -1;
   // 渐进入池后 startIdx 可能早于基准标的自身的激活点，需避免下标为 -1
-  const csiLen = prefixLen[csiIdx][startIdx] || 0;
-  const csiStartPrice =
-    csiLen > 0
-      ? csiInst.bars[csiLen - 1]?.close || csiInst.currentPrice
-      : csiInst.bars[0]?.close || csiInst.currentPrice;
+  const csiLen = csiIdx >= 0 ? prefixLen[csiIdx]?.[startIdx] ?? 0 : 0;
+  // 基准在回测起点就必须有数据，否则起手价无意义 → 视为无基准
+  const csiUsable = !!csiInst && csiInst.bars.length > 0 && csiInst.bars[0].tradeDate <= unionDates[startIdx];
+  // 基准起手价必须落在回测起点当日——外部传入的 benchmark 不在 universe 里，
+  // prefixLen 帮不上忙，只能用「<= 起点日的最后一根」自己找，否则会误取基准上市首日价。
+  const csiStartPrice = csiUsable
+    ? csiLen > 0
+      ? csiInst!.bars[csiLen - 1]?.close || csiInst!.currentPrice || csiInst!.bars[0].close
+      : (() => {
+          const bars = csiInst!.bars;
+          let hit = -1;
+          for (let k = 0; k < bars.length; k++) {
+            if (bars[k].tradeDate <= unionDates[startIdx]) hit = k;
+            else break;
+          }
+          return hit >= 0 ? bars[hit].close : bars[0].close;
+        })()
+    : 0;
 
   // 持仓（股数）
   const heldCarver = new Map<string, number>();
   const heldEw = new Map<string, number>();
-  const heldCsi = Math.floor((totalCap / csiStartPrice) / 100) * 100;
+  const heldCsi = csiUsable && csiStartPrice > 0 ? Math.floor((totalCap / csiStartPrice) / 100) * 100 : 0;
   // 现金
   let cashCarverProt = totalCap;
   let cashCarverUnprot = totalCap;
@@ -251,8 +306,18 @@ export function runRealBacktest(
   let maxCarverPeak = 1.0;
   let maxCsiPeak = 1.0;
 
+  // 基准收盘价独立推进：benchmark 可能由外部传入、不在 safeUniverse 里，
+  // 不能复用 prices（那里只有参与交易的腿）。按交易日单指针前进，O(N)。
+  let csiBarPtr = -1;
+  const csiPriceAt = (date: string): number => {
+    if (!csiUsable || !csiInst) return 0;
+    const bars = csiInst.bars;
+    while (csiBarPtr + 1 < bars.length && bars[csiBarPtr + 1].tradeDate <= date) csiBarPtr++;
+    return csiBarPtr >= 0 ? bars[csiBarPtr].close : 0;
+  };
+
   // 4. 主循环
-  for (let i = startIdx; i < unionDates.length; i++) {
+  for (let i = startIdx; i < endIdx; i++) {
     const date = unionDates[i];
     const isFirst = i === startIdx;
     const isRebalance = isFirst || (new Date(date).getMonth() !== new Date(unionDates[i - 1]).getMonth());
@@ -413,7 +478,7 @@ export function runRealBacktest(
     const navProt = navOf(cashCarverProt, heldCarver, prices);
     const navUnprot = navOf(cashCarverUnprot, heldCarver, prices);
     const navEw = navOf(cashEw, heldEw, prices);
-    const navCsi = cashCsi + heldCsi * (prices.get(csiInst.code) || csiStartPrice);
+    const navCsi = cashCsi + heldCsi * (csiPriceAt(date) || csiStartPrice || 0);
 
     const eqProt = navProt / totalCap;
     const eqUnprot = navUnprot / totalCap;
@@ -443,6 +508,8 @@ export function runRealBacktest(
     carver: computeMetrics(equitySeries('carverStrategyEquity')),
     equalWeight: computeMetrics(equitySeries('equalWeightEquity')),
     csi300: computeMetrics(equitySeries('csi300Equity')),
+    benchmarkName: csiUsable ? csiInst!.name || csiInst!.code : '无基准',
+    benchmarkAvailable: csiUsable,
     startDate: points[0]?.date || '',
     endDate: points[points.length - 1]?.date || '',
     rebalanceCount,
@@ -455,5 +522,16 @@ export function runRealBacktest(
 
 function emptyMetrics(stressLevel: string, advCapRatio: number): BacktestMetrics {
   const z: StrategyMetrics = { totalReturnPct: 0, cagrPct: 0, annVolPct: 0, sharpe: 0, sortino: 0, maxDrawdownPct: 0, calmar: 0, finalEquity: 1 };
-  return { carver: z, equalWeight: z, csi300: z, startDate: '', endDate: '', rebalanceCount: 0, stressLevel, advCapRatio };
+  return {
+    carver: z,
+    equalWeight: z,
+    csi300: z,
+    startDate: '',
+    endDate: '',
+    rebalanceCount: 0,
+    stressLevel,
+    advCapRatio,
+    benchmarkName: '无基准',
+    benchmarkAvailable: false,
+  };
 }
