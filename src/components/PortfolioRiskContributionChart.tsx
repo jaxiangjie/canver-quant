@@ -323,56 +323,64 @@ export const PortfolioRiskContributionChart: React.FC<PortfolioRiskContributionC
   return (
     <>
       <div className="p-3.5 bg-slate-900/80 rounded border border-slate-800 flex flex-col justify-between h-full min-h-[175px] text-xs">
-        {/* 头部标题与视图切换 */}
+        {/* 头部标题与视图切换
+            2026-12-08：图表列固定 350/380px，卡内可用仅 ≈320px，而「8 字标题 + 4 组图标按钮 + 放大钮」
+            需要 ≈374px → 实测标题折成两行、四个按钮文字被压成竖排（"环形/净值/热力/对比"各占 18px 两行）。
+            修法：标题缩为 5 字并 truncate 兜底 + 按钮组 shrink-0 + 每个文字 nowrap + 按钮内边距收紧。 */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-800/80 gap-1">
-          <div className="flex items-center gap-1.5">
-            <div className="p-1 rounded bg-indigo-950/70 text-indigo-400 border border-indigo-800/50">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div className="shrink-0 p-1 rounded bg-indigo-950/70 text-indigo-400 border border-indigo-800/50">
               <ShieldAlert className="w-3.5 h-3.5" />
             </div>
-            <span className="font-bold text-white tracking-wide text-xs">风险与净值动态分析</span>
+            <span
+              className="truncate font-bold text-white tracking-wide text-xs"
+              title="风险与净值动态分析"
+            >
+              风险与净值
+            </span>
           </div>
 
           {/* 4 种可视化模式切换 */}
-          <div className="flex items-center bg-slate-950 p-0.5 rounded border border-slate-800 text-[10px] gap-0.5">
+          <div className="flex shrink-0 items-center bg-slate-950 p-0.5 rounded border border-slate-800 text-[10px] gap-0.5">
             <button
               onClick={() => setChartMode('donut')}
               title="风险预算环形图"
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors ${
+              className={`flex items-center gap-0.5 px-1 py-0.5 rounded transition-colors ${
                 chartMode === 'donut' ? 'bg-indigo-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <PieIcon className="w-3 h-3" />
-              <span>环形</span>
+              <PieIcon className="w-3 h-3 shrink-0" />
+              <span className="whitespace-nowrap">环形</span>
             </button>
             <button
               onClick={() => setChartMode('equity')}
               title="60日多资产组合净值走势"
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors ${
+              className={`flex items-center gap-0.5 px-1 py-0.5 rounded transition-colors ${
                 chartMode === 'equity' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <LineChartIcon className="w-3 h-3 text-emerald-300" />
-              <span>净值</span>
+              <LineChartIcon className="w-3 h-3 shrink-0 text-emerald-300" />
+              <span className="whitespace-nowrap">净值</span>
             </button>
             <button
               onClick={() => setChartMode('heatmap')}
               title="各标的波动贡献热力对比"
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors ${
+              className={`flex items-center gap-0.5 px-1 py-0.5 rounded transition-colors ${
                 chartMode === 'heatmap' ? 'bg-rose-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Flame className="w-3 h-3 text-rose-300" />
-              <span>热力</span>
+              <Flame className="w-3 h-3 shrink-0 text-rose-300" />
+              <span className="whitespace-nowrap">热力</span>
             </button>
             <button
               onClick={() => setChartMode('bar')}
               title="资金占比 vs 风险贡献对比"
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors ${
+              className={`flex items-center gap-0.5 px-1 py-0.5 rounded transition-colors ${
                 chartMode === 'bar' ? 'bg-indigo-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <BarChart3 className="w-3 h-3" />
-              <span>对比</span>
+              <BarChart3 className="w-3 h-3 shrink-0" />
+              <span className="whitespace-nowrap">对比</span>
             </button>
 
             <button
@@ -492,11 +500,11 @@ export const PortfolioRiskContributionChart: React.FC<PortfolioRiskContributionC
               </span>
             ))}
             {chartData.length > 4 && (
-              <span className="text-slate-500">+{chartData.length - 4}只</span>
+              <span className="shrink-0 whitespace-nowrap text-slate-500">+{chartData.length - 4}只</span>
             )}
           </div>
 
-          <div className="flex items-center gap-1 text-slate-500 font-mono text-[9px]">
+          <div className="flex items-center gap-1 text-slate-500 font-mono text-[10px]">
             {chartMode === 'equity' && navWindow ? (
               // 净值窗口按真实交易日对齐后回显，避免用户以为"日期没更新"
               <span title="按各腿共同交易日对齐，权重 = 当前持仓市值占比">

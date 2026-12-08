@@ -1,1 +1,30 @@
 @import "tailwindcss";
+
+/*
+ * KPI 信息栏的列数断点（2026-12-08）。
+ *
+ * 为什么不用 Tailwind 的 `wide:grid-cols-5` / `lg:grid-cols-3` 组合：
+ * 这两条规则特异性相同（都是单类 + 同一媒体条件命中），谁生效取决于产物里的**先后顺序**。
+ * 实测 Tailwind 4 把 `@media (width>=1400px)` 那段排在 `@media (width>=1024px)` **之前**，
+ * 于是 1680px 下 lg 的三列反而覆盖了五列（探测到 grid 仍是 3 列 × 4 行）。
+ * 用自定义断点、甚至 `min-[1400px]:` 都改不掉这个排序，所以这里直接写死三条媒体查询，
+ * 顺序由本文件保证，行为确定。改列数只改这一处。
+ */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 1024px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1400px) {
+  .kpi-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  /* 9 张卡 + 一张跨列 = 5 列恰好排满两行（第一行 4 张、第二行 5 张），不留空洞 */
+  .kpi-grid > .kpi-span2 {
+    grid-column: span 2 / span 2;
+  }
+}

@@ -69,7 +69,10 @@ export const Header: React.FC<HeaderProps> = ({
         ? `数据待更新：${dataHealthIssues.slice(0, 6).join('；')}${dataHealthIssues.length > 6 ? ` 等 ${dataHealthIssues.length} 项` : ''}（点开查看）`
         : '数据接口与纪律（当前数据健康）';
   return (
-    <header className="flex items-center justify-between gap-4 xl:gap-6 px-5 py-3.5 bg-[#0D131F] border-b border-slate-800 text-slate-200">
+    <header className="bg-[#0D131F] border-b border-slate-800 text-slate-200">
+      {/* 2026-12-08：Header 内容宽度对齐主内容（max-w-1520 居中）。此前 header 全宽 px-5，
+          左边缘比下方主内容外凸 ~56px，视觉上「上宽下窄」。背景/边框仍铺满。 */}
+      <div className="max-w-[1520px] w-full mx-auto flex items-center justify-between gap-4 xl:gap-6 px-4 py-3.5">
       {/* Zone 1: Brand Wordmark (Single text element, strict display face) */}
       <div className="flex items-center gap-3 shrink-0">
         <a 
@@ -79,7 +82,8 @@ export const Header: React.FC<HeaderProps> = ({
         >
           SYSTEMATIC WORKBENCH
         </a>
-        <span className="text-xs text-slate-500 hidden xl:inline">· 100万卡弗模型 · A股与ETF专属</span>
+        {/* 2026-12-08：副标题改为 ≥1536 才显示 —— 1366 笔记本上右侧图标会被挤出视口 12px。 */}
+        <span className="text-xs text-slate-500 hidden 2xl:inline">· 100万卡弗模型 · A股与ETF专属</span>
       </div>
 
       {/* Zone 2: Navigation Links —— 4 个主导航（2026-12-07 由 8 项收口；
@@ -150,21 +154,21 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         ) : (
           <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-slate-400 font-mono px-2.5 py-1 bg-slate-900/60 rounded border border-slate-800">
-            <Activity className="w-3 h-3 text-emerald-400" />
-            <span>缓冲监控中</span>
+            <Activity className="w-3 h-3 shrink-0 text-emerald-400" />
+            <span className="whitespace-nowrap">缓冲监控中</span>
           </div>
         )}
 
         {latestTradeDate && (
           <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 bg-slate-900/90 rounded border border-slate-700/70 text-slate-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-slate-400">行情至:</span>
-            <span className="text-emerald-400 font-semibold">{latestTradeDate}</span>
+            <span className="w-2 h-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="whitespace-nowrap text-slate-400">行情至:</span>
+            <span className="whitespace-nowrap text-emerald-400 font-semibold">{latestTradeDate}</span>
           </div>
         )}
 
         <div className="hidden min-[1800px]:flex items-center gap-1.5 text-[11px] text-emerald-400 font-mono px-2.5 py-1 bg-emerald-950/40 rounded border border-emerald-800/40">
-          <span>🛡️ 杠杆上限 ≤{maxLeverageLimitPct}%</span>
+          <span className="whitespace-nowrap">🛡️ 杠杆上限 ≤{maxLeverageLimitPct}%</span>
         </div>
 
         <button
@@ -215,6 +219,7 @@ export const Header: React.FC<HeaderProps> = ({
             <BookOpen className="w-4 h-4" />
           </button>
         </div>
+      </div>
       </div>
     </header>
   );

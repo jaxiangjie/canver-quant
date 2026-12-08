@@ -435,7 +435,13 @@ export default function App() {
             activeId={activeBundleId}
             onSelect={(id) => { setActiveBundleId(id); persistActiveId(id); }}
           />
-          <span className="text-[11px] text-slate-500 truncate">{activeBundle?.description}</span>
+          {/* 148 字的组合定稿说明按单行截断，必须给 title 兜底，否则用户永远看不到被截掉的后半句 */}
+          <span
+            className="min-w-0 flex-1 truncate text-[11px] text-slate-500"
+            title={activeBundle?.description}
+          >
+            {activeBundle?.description}
+          </span>
         </div>
       </div>
 
