@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-26T01:18:34.869Z",
+  "updatedAt": "2026-12-16T23:23:06.176Z",
   "entries": [
     {
       "code": "562500",
@@ -30,6 +30,36 @@
       "riskBudgetWeight": 0.05,
       "hfqToMarketFactor": 0.961858,
       "addedAt": "2026-11-26T01:18:34.865Z",
+      "source": "tencent_hfq"
+    },
+    {
+      "code": "159915",
+      "name": "创业板ETF易方达",
+      "category": "broad_etf",
+      "isETF": true,
+      "riskBudgetWeight": 0.05,
+      "hfqToMarketFactor": 0.872981,
+      "addedAt": "2026-12-16T23:23:03.808Z",
+      "source": "tencent_hfq"
+    },
+    {
+      "code": "513130",
+      "name": "恒生科技ETF华泰柏瑞",
+      "category": "qdii_etf",
+      "isETF": true,
+      "riskBudgetWeight": 0.05,
+      "hfqToMarketFactor": 1,
+      "addedAt": "2026-12-16T23:23:05.014Z",
+      "source": "tencent_hfq"
+    },
+    {
+      "code": "159985",
+      "name": "豆粕ETF华夏",
+      "category": "commodity_etf",
+      "isETF": true,
+      "riskBudgetWeight": 0.05,
+      "hfqToMarketFactor": 1,
+      "addedAt": "2026-12-16T23:23:06.176Z",
       "source": "tencent_hfq"
     }
   ]
