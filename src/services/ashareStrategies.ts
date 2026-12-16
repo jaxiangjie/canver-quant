@@ -411,10 +411,11 @@ export function evaluateAShareStrategies(
   // 线上恒为 undefined → 这条规则一次都没触发过，属于「看起来有风控、实际没有」的假逻辑。
   // 真要做溢价过滤，必须接外部 IOPV 数据源（本地 hfq K 线算不出场内溢价）。
 
-  // If High Dividend ETF in low volatility, give positive support in sideways market
-  if (instrument.category === 'sector_etf' && instrument.dividendYield && instrument.dividendYield > 4.0 && Math.abs(finalScalar) < 5) {
-    finalScalar += 4;
-  }
+  // 已删除（2026-12-16 阶段1）：原「高股息 sector_etf（dividendYield>4.0）且 |finalScalar|<5 时强制 +4」规则。
+  // 它依赖 mockData 写死的静态字段（512890：category='sector_etf'、dividendYield=4.85），在没有任何真实
+  // 股息数据的情况下把 7 腿 ETF 审计里 512890 的标量从 composite 4.2 抬到 8.2（乘数 1.0→1.41），
+  // 属隐藏硬编码加分，与 EWMAC / MA250 的纯价格口径无关。若未来要做股息增强，必须接入真实股息数据
+  // 并走显式可配置开关（默认关），不得再用 mock 静态字段静默改标量。
 
   // Clamp to [-20, 20]
   finalScalar = Math.max(-20, Math.min(20, Number(finalScalar.toFixed(1))));

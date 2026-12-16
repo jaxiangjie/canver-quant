@@ -1,6 +1,5 @@
 import { AShareInstrument, AShareBar, ExternalDataAdapterConfig } from '../types/ashare';
 import { INITIAL_INSTRUMENTS, generateHistoricalBars } from './mockData';
-import { generate3YearValuationHistory } from './ashareStrategies';
 import { syncAllInstruments, SyncReport } from './liveMarketSync';
 
 const LOCAL_STORAGE_KEY = 'carver_ashare_universe_v3';
@@ -79,10 +78,16 @@ export function hydrateInstrument(raw: any): AShareInstrument {
 
   // bars 不足时会被合成为伪随机 K 线 —— 必须打上 syntheticBars 标记，
   // 否则这些假数据会静默进入回测与相关性计算（历史 P0 问题）。
+  // 模板显式带 syntheticBars:true 时同样保留标记（不能因 bars.length>=20 就当成真实行情）。
   const hasRealBars = Array.isArray(raw?.bars) && raw.bars.length >= 20;
   const bars = hasRealBars
     ? raw.bars
     : generateHistoricalBars(currentPrice, annualizedVol, 0.05, 'oscillator');
+  const numOrUndef = (v: any): number | undefined => {
+    if (v === null || v === undefined || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
 
   return {
     id: String(raw?.id || code).replace(/[^a-zA-Z0-9]/g, ''),
@@ -100,22 +105,19 @@ export function hydrateInstrument(raw: any): AShareInstrument {
     riskBudgetWeight: Number(raw?.riskBudgetWeight ?? 0.1),
     currentShares: Number(raw?.currentShares ?? 0),
     dividendYield: raw?.dividendYield,
-    peTTM: Number(raw?.peTTM ?? (isETF ? 14.5 : 22.0)),
-    pb: Number(raw?.pb ?? 1.45),
-    pePercentile: Number(raw?.pePercentile ?? (raw?.category === 'bond_etf' || raw?.category === 'commodity_etf' ? 50 : 35)),
-    pbPercentile: Number(raw?.pbPercentile ?? (raw?.category === 'bond_etf' || raw?.category === 'commodity_etf' ? 50 : 30)),
-    // 演示模式兜底：无真实估值数据时合成 PE/PB 序列（真实行情无此字段，图表已改用价格分位）。
-historicalValuation: Array.isArray(raw?.historicalValuation) && raw.historicalValuation.length > 0
-      ? raw.historicalValuation
-      : generate3YearValuationHistory({
-          category: raw?.category || (isETF ? 'broad_etf' : 'stock_cn'),
-          peTTM: Number(raw?.peTTM ?? (isETF ? 14.5 : 22.0)),
-          pb: Number(raw?.pb ?? 1.45),
-          pePercentile: Number(raw?.pePercentile ?? (raw?.category === 'bond_etf' || raw?.category === 'commodity_etf' ? 50 : 35)),
-          pbPercentile: Number(raw?.pbPercentile ?? (raw?.category === 'bond_etf' || raw?.category === 'commodity_etf' ? 50 : 30)),
-        }),
+    // 无真实估值就留空/置 0（2026-12-17）：不再编造 14.5/22.0 PE、1.45 PB 默认值
+    peTTM: numOrUndef(raw?.peTTM) ?? 0,
+    pb: numOrUndef(raw?.pb) ?? 0,
+    // 无真实估值分位就保持 undefined（2026-12-17）：不再用 35/50、30/50 默认分位冒充历史分位
+    pePercentile: numOrUndef(raw?.pePercentile),
+    pbPercentile: numOrUndef(raw?.pbPercentile),
+    // 历史估值序列仅接受服务端/数据源提供的真实序列；缺失不回退合成 3 年序列
+    historicalValuation:
+      Array.isArray(raw?.historicalValuation) && raw.historicalValuation.length > 0
+        ? raw.historicalValuation
+        : undefined,
     bars,
-    syntheticBars: !hasRealBars,
+    syntheticBars: raw?.syntheticBars === true ? true : !hasRealBars,
     // 真实 K 线元信息透传（2026-10-15）：bars 被服务端剥离时，上面的 bars 是合成的，
     // 展示层必须用这两个字段，不能拿合成 bars 的根数/末根日期当真实数据。
     // barsCount 必须保留合法的 0（2026-11-18 tribunal）：服务端对无 parquet/fallback 标的

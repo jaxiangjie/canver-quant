@@ -30,14 +30,17 @@ export function computeInstrumentAnalytics(
   const isCommodityOrBond = instrument.category === 'bond_etf' || instrument.category === 'commodity_etf';
   const peTTM = instrument.peTTM ?? 0;
   const pb = instrument.pb ?? 0;
-  const pePercentile = instrument.pePercentile ?? 50;
-  const pbPercentile = instrument.pbPercentile ?? 50;
+  // 真实估值分位（2026-12-17）：无真实来源时保持 undefined，不再用 50 冒充；
+  // 下游评分需要中性值时在本地显式用 50 计算，但返回字段保留缺失语义供 UI 显示 N/A。
+  const pePercentile = instrument.pePercentile;
+  const pbPercentile = instrument.pbPercentile;
   const dividendYield = instrument.dividendYield || profile.dividendYield || 0;
 
-  // 1. 估值综合百分位
-  const compositeValuationPercentile = isCommodityOrBond 
-    ? 50 
-    : Math.round(pePercentile * 0.55 + pbPercentile * 0.45);
+  // 1. 估值综合百分位（仅在 PE/PB 分位均真实可用时给出）
+  const hasRealValuation = !isCommodityOrBond && pePercentile != null && pbPercentile != null;
+  const compositeValuationPercentile = hasRealValuation
+    ? Math.round(pePercentile * 0.55 + pbPercentile * 0.45)
+    : undefined;
 
   // 2. 股债风险溢价 (ERP / Fed Model: 1/PE - 10Y国债收益率)
   // 当 PE > 0 时，Earnings Yield (E/P) = (1 / PE) * 100%
@@ -55,7 +58,8 @@ export function computeInstrumentAnalytics(
   // 越低估（分位越低）、ERP越高、股息率越高，价值安全边际分越高
   let valueScore = 50;
   if (!isCommodityOrBond) {
-    const valuationInversion = 100 - compositeValuationPercentile; // 估值分位越低，得分越高
+    // 缺失估值分位时用中性 50 计分（仅内部评分；返回字段仍为 undefined，UI 显示 N/A）
+    const valuationInversion = 100 - (compositeValuationPercentile ?? 50); // 估值分位越低，得分越高
     const erpBonus = Math.max(0, Math.min(25, (equityRiskPremium - 2.0) * 5));
     const divBonus = Math.max(0, Math.min(20, dividendYield * 3.5));
     valueScore = Math.round(Math.max(10, Math.min(98, valuationInversion * 0.6 + erpBonus + divBonus)));

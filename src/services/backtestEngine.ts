@@ -1,6 +1,8 @@
-import { AShareInstrument, BacktestDataPoint, CarverSettings } from '../types/ashare';
+import { AShareInstrument, AShareBar, BacktestDataPoint, CarverSettings } from '../types/ashare';
 import { calculatePortfolio } from './carverEngine';
 import { loadValuationSeries, getAsOfValuation, ETF_INDEX_MAP } from './valuationStore';
+
+type StressLevel = 'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH';
 
 export interface BacktestMetrics {
   carver: StrategyMetrics;
@@ -15,6 +17,24 @@ export interface BacktestMetrics {
   benchmarkName: string;
   /** 是否真的取到了基准；false 时 csi300 三列为占位 0，UI 必须显示「—」而不是 0.00% */
   benchmarkAvailable: boolean;
+  /** 成交价口径（2026-12-16 迁入审计 v2）：nextOpen = 信号日收盘定价、次日开盘成交（默认）；close = 旧口径当日收盘 */
+  executionMode: 'nextOpen' | 'close';
+  /** 单笔最低佣金（元） */
+  minCommission: number;
+  /** 停牌跳过调仓次数（腿在成交日无 bar → 冻结持仓直到复牌） */
+  suspendedSkips: number;
+  /** 停牌冻结腿复牌后按冻结目标恢复成交的次数 */
+  frozenResumes: number;
+  /** 执行层现金闸门触发次数（实际费用扣款后待买超可用现金 → 仅等比缩减待买腿、100 股向下取整） */
+  cashGateCount: number;
+  /** 做了市价尺度归一的标的 code（空 = 全部为恒等变换） */
+  priceScaledCodes: string[];
+  /** 卡弗受保护账本全期最低现金（元，未扣未来费用口径）；< 0 表示出现负现金 */
+  minCash: number;
+  /** 卡弗受保护账本最大单日杠杆（持仓市值 / 净值 × 100%） */
+  maxDailyLeveragePct: number;
+  /** 卡弗受保护账本「现金 < 0 或 杠杆 > 100%」的交易日数（执行层硬约束，应为 0） */
+  levExceedDays: number;
 }
 
 export interface StrategyMetrics {
@@ -44,6 +64,22 @@ export interface RunBacktestOptions {
    */
   startDate?: string;
   endDate?: string;
+  /**
+   * 成交价口径（2026-12-16 对齐审计 v2）：
+   *  - 'nextOpen'（默认）：信号在再平衡日收盘算出，次一交易日开盘价成交（open 缺失 = 停牌冻结，不回退收盘价）；
+   *  - 'close'：旧口径——信号日收盘价直接成交（仅用于对照/兼容，不推荐）。
+   */
+  executionPrice?: 'nextOpen' | 'close';
+  /** 单笔最低佣金（元），默认 5；若券商免五传 0。 */
+  minCommission?: number;
+  /**
+   * hfq 价格尺度归一（2026-12-16 从审计 v2 迁入，默认开启）：
+   * parquet bars 是后复权价（福耀 5278 vs 市价 56.7），若直接在 hfq 价上套「100 股整手」，
+   * 1 手福耀 = 52.8 万元 > 25% 单腿上限 → 建模期内恒买不到。归一 = 把 bars 的 OHLC/均线/ATR
+   * 在内存里乘以 s = 最新市价 / 末根 hfq 收盘（收益率/EwmAC/波动/IDM 不变，仅让价格回到市价尺度）。
+   * 已归一化（currentPrice === 末根收盘）时为恒等变换；不修改磁盘数据。
+   */
+  normalizePriceScale?: boolean;
 }
 
 const TRADING_DAYS = 250;
@@ -90,6 +126,11 @@ function buildSnapshot(inst: AShareInstrument, prefix: AShareInstrument['bars'])
     changePct: prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0,
     annualizedVol: Math.max(0.05, annVol),
     dailyATR: Math.max(0.001, atr),
+    // 强制清空派生/前视字段（2026-12-17）：快照必须只用截至当日的 prefix bars 重算标量。
+    // 若透传服务端下发的 signals（用最新全历史算的），回测每个历史再平衡日都会偷看未来标量。
+    signals: undefined,
+    syntheticBars: false,
+    historicalValuation: undefined,
     peTTM: undefined,
     pb: undefined,
     pePercentile: undefined,
@@ -157,7 +198,7 @@ interface ImpactResult { protBps: number; unprotBps: number; }
  * - 参与率冲击：未保护随 sqrt(participation) 上升；受保护（T+1 流动性保护，单日参与率封顶 advCapRatio）
  *   将冲击限制在低位。对流动性充裕的旗舰 ETF，参与率极小，故两者差距本就微小——这正是该机制的诚实结论。
  */
-function impactBps(participation: number, advCapRatio: number, stressLevel: 'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH'): ImpactResult {
+function impactBps(participation: number, advCapRatio: number, stressLevel: StressLevel): ImpactResult {
   const coeff = 45; // participation=1 时约 45 bps 的参与率冲击
   const baseSpread = stressLevel === 'LIQUIDITY_CRUNCH' ? 90 : stressLevel === 'EXTREME_STRESS' ? 18 : 3;
   const protPart = Math.min(Math.max(0, participation), advCapRatio);
@@ -168,27 +209,227 @@ function impactBps(participation: number, advCapRatio: number, stressLevel: 'NOR
 }
 
 /**
- * 真实 parquet 数据的 walk-forward 回测：
+ * hfq 价格尺度归一（2026-12-16 从 scripts/audit_etf7_v2.ts 迁入官方引擎）：
+ * - s = 最新市价参考（currentPrice，其次 vwapPrice）/ 末根 hfq 收盘；
+ * - 仅把价格尺度字段（OHLC / preClose / ma20 / ma60 / ma250 / atr20）乘以 s，收益率与所有比值指标不变；
+ * - amount（元）**不做缩放**（parquet amount 是原始成交额，与真实市价匹配；只有 syntheticAmount
+ *   （staging 晋升级 vol×hfqClose 构造值）才需要同乘 s 才能与成交量口径一致）；
+ * - 返回新对象与新的 bars 数组，绝不修改入参/磁盘 parquet。
+ */
+function scaleBarsToMarketScale(inst: AShareInstrument): { inst: AShareInstrument; scaled: boolean } {
+  const bars = inst?.bars;
+  if (!Array.isArray(bars) || bars.length === 0) return { inst, scaled: false };
+  const last = bars[bars.length - 1];
+  if (!(Number(last.close) > 0)) return { inst, scaled: false };
+  const candidates = [inst.currentPrice, (inst as any).vwapPrice]
+    .filter((v: any) => typeof v === 'number' && Number.isFinite(v) && v > 0) as number[];
+  if (!candidates.length) return { inst, scaled: false };
+  const ref = candidates[0];
+  const s = ref / last.close;
+  if (!(s > 0) || !Number.isFinite(s) || Math.abs(s - 1) < 1e-4) return { inst, scaled: false };
+  // 异常比值不归一（宁可保持原尺度，也不要静默把价格放大/缩小千倍）
+  if (s < 1e-3 || s > 1e3) return { inst, scaled: false };
+
+  const sc = (v: number, digits = 4): number => Number((v * s).toFixed(digits));
+  const scaleAmount = inst.syntheticAmount === true;
+  const scaledBars: AShareBar[] = bars.map((b) => {
+    const nb: any = {
+      ...b,
+      open: sc(b.open),
+      high: sc(b.high),
+      low: sc(b.low),
+      close: sc(b.close),
+    };
+    if (typeof b.preClose === 'number' && Number.isFinite(b.preClose)) nb.preClose = sc(b.preClose);
+    if (scaleAmount && typeof b.amount === 'number' && Number.isFinite(b.amount)) nb.amount = Number((b.amount * s).toFixed(0));
+    for (const k of ['ma20', 'ma60', 'ma250', 'atr20'] as const) {
+      const v = (b as any)[k];
+      if (typeof v === 'number' && Number.isFinite(v)) nb[k] = sc(v, 6);
+    }
+    return nb as AShareBar;
+  });
+  const scaledInst: AShareInstrument = {
+    ...inst,
+    bars: scaledBars,
+    currentPrice: sc(inst.currentPrice ?? ref),
+    preClose: typeof inst.preClose === 'number' ? sc(inst.preClose) : inst.preClose,
+    dailyATR: typeof inst.dailyATR === 'number' && Number.isFinite(inst.dailyATR) ? sc(inst.dailyATR) : inst.dailyATR,
+    ...(typeof (inst as any).vwapPrice === 'number' ? { vwapPrice: sc((inst as any).vwapPrice) } : {}),
+  } as AShareInstrument;
+  return { inst: scaledInst, scaled: true };
+}
+
+interface ExecBook {
+  held: Map<string, number>;
+  cash: number;
+}
+
+interface TradeCostEnv {
+  settings: CarverSettings;
+  stressLevel: StressLevel;
+  advCapRatio: number;
+  minCommission: number;
+  protectedCost: boolean;
+  advOf: (code: string) => number;
+  onExecuted?: (code: string, turnover: number) => void;
+}
+
+/** 单笔成交成本（2026-12-16 迁移 v2 口径）：佣金（含单笔最低 minCommission）+ 股票卖出印花税 + 平方根冲击成本 */
+function tradeCost(inst: AShareInstrument, turnover: number, side: 'BUY' | 'SELL', env: TradeCostEnv): number {
+  const commRate = inst.isETF ? env.settings.etfCommissionRate : env.settings.stockCommissionRate;
+  const commission = Math.max(turnover * commRate, env.minCommission);
+  const stamp = side === 'SELL' && !inst.stampDutyExempt ? turnover * env.settings.stockStampDuty : 0;
+  const adv = env.advOf(inst.code) || 0;
+  const participation = adv > 0 ? turnover / adv : 1;
+  const { protBps, unprotBps } = impactBps(participation, env.advCapRatio, env.stressLevel);
+  const bps = env.protectedCost ? protBps : unprotBps;
+  return commission + stamp + (turnover * bps) / 10000;
+}
+
+/**
+ * 在给定成交价表上执行一组目标股数（2026-12-16 迁移 v2 执行层）：
+ *  - 先卖后买：卖出回收现金（扣实际费用/冲击成本）计入可用现金；
+ *  - 现金闸门：若买入总需求（成交额 + 全部费用）> 现金 → 仅等比缩减待买腿（100 股向下取整），
+ *    60 次二分求最大可行缩放，保证成交后 cash ≥ 0 且 invested/nav ≤ 1；
+ *  - pxByCode 缺失价格的腿不成交（由调用方按停牌冻结处理），原样返回 suspended 列表。
+ */
+function executeBookAtPrices(
+  book: ExecBook,
+  targets: Map<string, number>,
+  pxByCode: Map<string, number>,
+  instByCode: Map<string, AShareInstrument>,
+  env: TradeCostEnv,
+): { suspendedCodes: string[]; gateTriggered: boolean } {
+  const sells: { code: string; inst: AShareInstrument; delta: number; px: number; turnover: number }[] = [];
+  const buys: { code: string; inst: AShareInstrument; delta: number; px: number; turnover: number }[] = [];
+  const suspendedCodes: string[] = [];
+  for (const [code, tgt] of targets) {
+    const cur = book.held.get(code) || 0;
+    const delta = tgt - cur;
+    if (delta === 0) continue;
+    const px = pxByCode.get(code);
+    if (!(typeof px === 'number' && px > 0)) {
+      suspendedCodes.push(code);
+      continue;
+    }
+    const inst = instByCode.get(code);
+    if (!inst) continue;
+    const turnover = Math.abs(delta) * px;
+    (delta < 0 ? sells : buys).push({ code, inst, delta, px, turnover });
+  }
+
+  // 1) 先卖：释放现金
+  for (const s of sells) {
+    const cost = tradeCost(s.inst, s.turnover, 'SELL', env);
+    book.cash += s.turnover - cost;
+    env.onExecuted?.(s.code, s.turnover);
+    book.held.set(s.code, (book.held.get(s.code) || 0) + s.delta);
+  }
+
+  // 2) 再买：不足则等比缩减待买腿（100 股向下取整）
+  let gateTriggered = false;
+  if (buys.length) {
+    const build = (scale: number) =>
+      buys.map((b) => {
+        const d = Math.floor((b.delta * scale) / 100) * 100;
+        return { ...b, delta: d, turnover: d * b.px };
+      });
+    const requiredAt = (scale: number) => {
+      let req = 0;
+      for (const b of build(scale)) {
+        if (b.delta <= 0) continue;
+        req += b.turnover + tradeCost(b.inst, b.turnover, 'BUY', env);
+      }
+      return req;
+    };
+    let plan = build(1);
+    if (requiredAt(1) > book.cash + 1e-9) {
+      gateTriggered = true;
+      let lo = 0, hi = 1;
+      for (let it = 0; it < 60; it++) {
+        const mid = (lo + hi) / 2;
+        if (requiredAt(mid) <= book.cash) lo = mid;
+        else hi = mid;
+      }
+      plan = build(lo);
+    }
+    for (const b of plan) {
+      if (b.delta <= 0) continue;
+      const cost = tradeCost(b.inst, b.turnover, 'BUY', env);
+      // 兜底：边界/浮点仍不足则跳过该腿买盘（绝不产生负现金）
+      if (b.turnover + cost > book.cash + 1e-6) continue;
+      book.cash -= b.turnover + cost;
+      env.onExecuted?.(b.code, b.turnover);
+      book.held.set(b.code, (book.held.get(b.code) || 0) + b.delta);
+    }
+  }
+  return { suspendedCodes, gateTriggered };
+}
+
+/**
+ * 合并「停牌冻结目标」与「新信号目标」（2026-12-17 显式化为纯函数便于单测）：
+ * 同一腿新信号优先覆盖旧冻结目标 —— 停牌跨过下一个月度再平衡日时，复牌补单按最新目标执行，
+ * 而不是恢复过期冻结值；未出现在新信号里的冻结腿保留原冻结目标。
+ */
+export function mergeFrozenWithPending(
+  frozen: Map<string, number>,
+  pending?: Map<string, number> | null,
+): Map<string, number> {
+  const merged = new Map<string, number>(frozen);
+  pending?.forEach((v, k) => merged.set(k, v));
+  return merged;
+}
+
+interface PendingExecution {
+  carverTarget: Map<string, number>;
+  ewTarget: Map<string, number>;
+  /** 信号日收盘时算出的 5 日 ADV（供次日开盘执行使用，避免引入当日成交额的前视） */
+  advs: Map<string, number>;
+}
+
+/**
+ * 真实 parquet 数据的 walk-forward 回测（2026-12-16 对齐审计 v2 口径）：
  * 月度再平衡，复用 canver-quant 既有的 calculatePortfolio（波动率定仓 + IDM + 杠杆硬顶 + 缓冲带），
- * 对截至每个再平衡日的"历史快照"计算目标持仓，按真实价成交并扣除 ADV 市场冲击成本。
- * 输出四组净值：卡弗(受流动性保护) / 卡弗(未保护) / 等权重月度再平衡 / 沪深300买入持有，
- * 以及各策略绩效指标。
+ * 对截至每个再平衡日的"历史快照"计算目标持仓：
+ *  - 默认次日开盘价成交（executionPrice:'nextOpen'）；成交日无 bar（停牌）的腿跳过调仓并冻结持仓直到复牌；
+ *  - 成交成本 = 佣金（含最低 5 元/笔）+ 卖出印花税 + 平方根冲击成本（保护/未保护两条）；
+ *  - 执行层现金闸门：待买金额 + 实际费用超过可用现金 → 等比缩减待买腿（100 股向下取整），保证 cash ≥ 0、杠杆 ≤ 100%；
+ *  - hfq 价格尺度在内存归一到市价尺度（normalizePriceScale 默认开），修复 100 股整手颗粒度。
+ * 输出四组净值：卡弗(受流动性保护) / 卡弗(未保护) / 等权重月度再平衡 / 沪深300买入持有，以及各策略绩效指标。
  */
 export function runRealBacktest(
   universe: AShareInstrument[],
   settings: CarverSettings,
   options: RunBacktestOptions = {}
 ): { series: BacktestDataPoint[]; metrics: BacktestMetrics; valuationTiltTriggers: number } {
-  // 排除合成伪数据标的：其 bars 是前端生成的伪随机 K 线，不能参与回测结论
-  const safeUniverse = (Array.isArray(universe) ? universe : [])
-    .filter(Boolean)
-    .filter((i) => !i.syntheticBars);
   const advCapRatio = options.advCapRatio ?? 0.20;
-  const stressLevel = options.stressLevel ?? 'EXTREME_STRESS';
+  const stressLevel: StressLevel = options.stressLevel ?? 'EXTREME_STRESS';
   const minHist = options.minHistoryBars ?? 252;
+  const executionMode: 'nextOpen' | 'close' = options.executionPrice === 'close' ? 'close' : 'nextOpen';
+  const minCommission =
+    typeof options.minCommission === 'number' && Number.isFinite(options.minCommission) && options.minCommission >= 0
+      ? options.minCommission
+      : 5;
+  const normalizePrice = options.normalizePriceScale !== false;
+
+  // 排除合成伪数据标的：其 bars 是前端生成的伪随机 K 线，不能参与回测结论
+  const rawUniverse = (Array.isArray(universe) ? universe : []).filter(Boolean).filter((i) => !i.syntheticBars);
+  const priceScaledCodes: string[] = [];
+  const safeUniverse: AShareInstrument[] = normalizePrice
+    ? rawUniverse.map((inst) => {
+        const r = scaleBarsToMarketScale(inst);
+        if (r.scaled) priceScaledCodes.push(inst.code);
+        return r.inst;
+      })
+    : rawUniverse;
+
   const points: BacktestDataPoint[] = [];
   if (safeUniverse.length === 0) {
-    return { series: points, metrics: emptyMetrics(stressLevel, advCapRatio), valuationTiltTriggers: 0 };
+    return {
+      series: points,
+      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommission, priceScaledCodes),
+      valuationTiltTriggers: 0,
+    };
   }
 
   // 1. 构建 union 交易日轴 + 每只标的在每个 union 日的可用 bars 数量（two-pointer）
@@ -209,7 +450,7 @@ export function runRealBacktest(
   });
 
   // 2. 每只标的在 union 轴上"激活"的起始索引（达到 minHist 根历史）
-  const activeFrom: number[] = safeUniverse.map((inst, k) => {
+  const activeFrom: number[] = safeUniverse.map((inst) => {
     const need = Math.min(minHist, inst.bars.length);
     if (need <= 0) return unionDates.length;
     const targetDate = inst.bars[need - 1].tradeDate;
@@ -247,7 +488,11 @@ export function runRealBacktest(
   const endIdx = endIdxRaw > 0 ? endIdxRaw : unionDates.length;
 
   if (startIdx < 0 || startIdx >= endIdx - 1) {
-    return { series: points, metrics: emptyMetrics(stressLevel, advCapRatio), valuationTiltTriggers: 0 };
+    return {
+      series: points,
+      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommission, priceScaledCodes),
+      valuationTiltTriggers: 0,
+    };
   }
 
   // 3. 初始资金与状态
@@ -276,20 +521,31 @@ export function runRealBacktest(
         })()
     : 0;
 
-  // 持仓（股数）
-  const heldCarver = new Map<string, number>();
-  const heldEw = new Map<string, number>();
+  const instByCode = new Map<string, AShareInstrument>();
+  safeUniverse.forEach((i) => instByCode.set(i.code, i));
+
+  // 持仓（股数）+ 现金（三套并行账本：卡弗受保护 / 卡弗未保护 / 等权）
+  const bookProt: ExecBook = { held: new Map(), cash: totalCap };
+  const bookUnprot: ExecBook = { held: new Map(), cash: totalCap };
+  const bookEw: ExecBook = { held: new Map(), cash: totalCap };
   const heldCsi = csiUsable && csiStartPrice > 0 ? Math.floor((totalCap / csiStartPrice) / 100) * 100 : 0;
-  // 现金
-  let cashCarverProt = totalCap;
-  let cashCarverUnprot = totalCap;
-  let cashEw = totalCap;
   const cashCsi = totalCap - heldCsi * csiStartPrice;
 
   // 累计规避滑点（货币 & 成交额）
   let savedCum = 0;
   let turnoverCum = 0;
   let rebalanceCount = 0;
+  let suspendedSkips = 0;
+  let frozenResumes = 0;
+  let cashGateCount = 0;
+  let minCash = Number.POSITIVE_INFINITY;
+  let maxDailyLeverage = 0;
+  let levExceedDays = 0;
+
+  // 次日开盘调仓：信号日挂起计划 + 停牌腿冻结目标（复牌日按冻结目标恢复成交）
+  let pending: PendingExecution | null = null;
+  const frozenCarver = new Map<string, number>();
+  const frozenEw = new Map<string, number>();
 
   const navOf = (cash: number, held: Map<string, number>, prices: Map<string, number>) => {
     let v = cash;
@@ -297,9 +553,51 @@ export function runRealBacktest(
     return v;
   };
 
-  const commissionRate = (inst: AShareInstrument) => inst.isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
-  const stampRate = (inst: AShareInstrument, action: 'BUY' | 'SELL') =>
-    (!inst.stampDutyExempt && action === 'SELL') ? settings.stockStampDuty : 0;
+  /** 某日开盘价表：仅包含当日有真实 bar（即未停牌）的腿；停牌腿缺失 → 触发冻结 */
+  const openPricesForDay = (dayIdx: number): Map<string, number> => {
+    const m = new Map<string, number>();
+    const date = unionDates[dayIdx];
+    for (let k = 0; k < safeUniverse.length; k++) {
+      const len = prefixLen[k]?.[dayIdx] ?? 0;
+      if (len <= 0) continue;
+      const bar = safeUniverse[k].bars[len - 1];
+      if (bar && bar.tradeDate === date && Number.isFinite(bar.open) && bar.open > 0) {
+        m.set(safeUniverse[k].code, bar.open);
+      }
+    }
+    return m;
+  };
+
+  /** 成交日之前（不含当日）的 5 日 ADV（元）——开盘执行时避免引入当日成交额前视 */
+  const advsBeforeDay = (dayIdx: number): Map<string, number> => {
+    const m = new Map<string, number>();
+    const refIdx = dayIdx - 1;
+    for (let k = 0; k < safeUniverse.length; k++) {
+      const len = refIdx >= 0 ? prefixLen[k]?.[refIdx] ?? 0 : 0;
+      if (len <= 0) { m.set(safeUniverse[k].code, 0); continue; }
+      const recent = safeUniverse[k].bars.slice(Math.max(0, len - 5), len);
+      const adv = recent.reduce(
+        (a, b) => a + (Number(b.amount) > 0 ? Number(b.amount) : (b.turnover || 0) * 10000),
+        0,
+      ) / Math.max(1, recent.length);
+      m.set(safeUniverse[k].code, adv);
+    }
+    return m;
+  };
+
+  const makeEnv = (
+    protectedCost: boolean,
+    advs: Map<string, number>,
+    onExecuted?: (code: string, turnover: number) => void,
+  ): TradeCostEnv => ({
+    settings,
+    stressLevel,
+    advCapRatio,
+    minCommission,
+    protectedCost,
+    advOf: (code: string) => advs.get(code) || 0,
+    onExecuted,
+  });
 
   // 运行期累计最高净值（用于 O(1) 增量计算回撤，避免每日全表扫描 O(N^2) 导致界面卡顿）
   let maxCarverPeak = 1.0;
@@ -315,15 +613,36 @@ export function runRealBacktest(
     return csiBarPtr >= 0 ? bars[csiBarPtr].close : 0;
   };
 
+  const applyRebalanceAtClose = (
+    prices: Map<string, number>,
+    advs: Map<string, number>,
+    carverTarget: Map<string, number>,
+    ewTarget: Map<string, number>,
+  ) => {
+    const r1 = executeBookAtPrices(bookProt, carverTarget, prices, instByCode, makeEnv(true, advs));
+    if (r1.gateTriggered) cashGateCount++;
+    const savedCb = (code: string, turnover: number) => {
+      const adv = advs.get(code) || 0;
+      const participation = adv > 0 ? turnover / adv : 1;
+      const { protBps, unprotBps } = impactBps(participation, advCapRatio, stressLevel);
+      savedCum += ((unprotBps - protBps) / 10000) * turnover;
+      turnoverCum += turnover;
+    };
+    const r2 = executeBookAtPrices(bookUnprot, carverTarget, prices, instByCode, makeEnv(false, advs, savedCb));
+    if (r2.gateTriggered) cashGateCount++;
+    const r3 = executeBookAtPrices(bookEw, ewTarget, prices, instByCode, makeEnv(true, advs));
+    if (r3.gateTriggered) cashGateCount++;
+  };
+
   // 4. 主循环
   for (let i = startIdx; i < endIdx; i++) {
     const date = unionDates[i];
     const isFirst = i === startIdx;
     const isRebalance = isFirst || (new Date(date).getMonth() !== new Date(unionDates[i - 1]).getMonth());
 
-    // 当日价格表
+    // 当日收盘价表 + 5日ADV（元）
     const prices = new Map<string, number>();
-    const advMap = new Map<string, number>(); // 5日ADV（元）
+    const advMap = new Map<string, number>();
     safeUniverse.forEach((inst, k) => {
       const len = prefixLen[k][i];
       if (len > 0) {
@@ -341,18 +660,79 @@ export function runRealBacktest(
       }
     });
 
+    // 1) 次日开盘执行：把上一信号日挂起的计划 + 停牌冻结腿，在今日开盘价上成交
+    if (executionMode === 'nextOpen' && (pending || frozenCarver.size > 0 || frozenEw.size > 0)) {
+      const opens = openPricesForDay(i);
+      const advs = pending ? pending.advs : advsBeforeDay(i);
+
+      // 合并「冻结目标」与「新信号目标」（新信号优先覆盖冻结目标；见 mergeFrozenWithPending）
+      const mergedCarver = mergeFrozenWithPending(frozenCarver, pending?.carverTarget);
+      const mergedEw = mergeFrozenWithPending(frozenEw, pending?.ewTarget);
+
+      // 停牌判定：成交日没有有效开盘价（无当日 bar）→ 跳过该腿、冻结当前持仓
+      const tradeableCarver = new Map<string, number>();
+      const suspendedCarver: string[] = [];
+      mergedCarver.forEach((tgt, code) => {
+        const px = opens.get(code);
+        if (typeof px === 'number' && px > 0) tradeableCarver.set(code, tgt);
+        else suspendedCarver.push(code);
+      });
+      if (pending) {
+        for (const code of pending.carverTarget.keys()) {
+          if (suspendedCarver.includes(code)) suspendedSkips++;
+        }
+      }
+      for (const code of frozenCarver.keys()) {
+        if (tradeableCarver.has(code)) frozenResumes++;
+      }
+      // 更新冻结表：可成交的腿移除（本次按目标成交/已无需成交），停牌腿保留或写入新目标
+      for (const code of [...frozenCarver.keys()]) {
+        if (tradeableCarver.has(code)) frozenCarver.delete(code);
+      }
+      for (const code of suspendedCarver) frozenCarver.set(code, mergedCarver.get(code)!);
+
+      const tradeableEw = new Map<string, number>();
+      const suspendedEw: string[] = [];
+      mergedEw.forEach((tgt, code) => {
+        const px = opens.get(code);
+        if (typeof px === 'number' && px > 0) tradeableEw.set(code, tgt);
+        else suspendedEw.push(code);
+      });
+      for (const code of [...frozenEw.keys()]) {
+        if (tradeableEw.has(code)) frozenEw.delete(code);
+      }
+      for (const code of suspendedEw) frozenEw.set(code, mergedEw.get(code)!);
+
+      if (tradeableCarver.size) {
+        const rProt = executeBookAtPrices(bookProt, tradeableCarver, opens, instByCode, makeEnv(true, advs));
+        if (rProt.gateTriggered) cashGateCount++;
+        const savedCb = (code: string, turnover: number) => {
+          const adv = advs.get(code) || 0;
+          const participation = adv > 0 ? turnover / adv : 1;
+          const { protBps, unprotBps } = impactBps(participation, advCapRatio, stressLevel);
+          savedCum += ((unprotBps - protBps) / 10000) * turnover;
+          turnoverCum += turnover;
+        };
+        const rUnprot = executeBookAtPrices(bookUnprot, tradeableCarver, opens, instByCode, makeEnv(false, advs, savedCb));
+        if (rUnprot.gateTriggered) cashGateCount++;
+      }
+      if (tradeableEw.size) {
+        const rEw = executeBookAtPrices(bookEw, tradeableEw, opens, instByCode, makeEnv(true, advs));
+        if (rEw.gateTriggered) cashGateCount++;
+      }
+      pending = null;
+    }
+
     if (isRebalance) {
       rebalanceCount++;
       // 构建快照 universe（仅已激活标的）
       const snapshot: AShareInstrument[] = [];
-      const snapshotHeld = new Map<string, number>();
       safeUniverse.forEach((inst, k) => {
         if (prefixLen[k][i] >= minHist) {
           const prefix = inst.bars.slice(0, prefixLen[k][i]);
           const snap = buildSnapshot(inst, prefix);
-          snap.currentShares = heldCarver.get(inst.code) || 0;
+          snap.currentShares = bookProt.held.get(inst.code) || 0;
           snapshot.push(snap);
-          snapshotHeld.set(inst.code, heldCarver.get(inst.code) || 0);
         }
       });
 
@@ -393,7 +773,7 @@ export function runRealBacktest(
       // 2026 窗口 carver 实际敞口仅 ~20-30%，年化波动 5.5% vs 目标 18%），而等权基准
       // 是按当前净值复利的 —— 同一张图里两条曲线口径不一致，A/B 对比全部失真。
       // 修正：按再平衡日的受保护账本净值（现金+持仓市值）定仓，与 UI 实盘「总资金」语义一致。
-      const navBeforeTrade = cashCarverProt + navOf(0, heldCarver, prices);
+      const navBeforeTrade = bookProt.cash + navOf(0, bookProt.held, prices);
       const { positions } = calculatePortfolio(snapshot, { ...settings, totalCapital: navBeforeTrade });
       const targetCarver = new Map<string, number>();
       // 缓冲带（12% 死区）必须在回测中生效：落在死区内则维持当前持仓、不调仓。
@@ -408,7 +788,7 @@ export function runRealBacktest(
 
       // --- 等权重目标持仓（仅在已激活标的中均分）---
       const nActive = snapshot.length;
-      const ewNav = cashEw + navOf(0, heldEw, prices); // 当前 ew 组合净值（现金 + 持仓市值）
+      const ewNav = bookEw.cash + navOf(0, bookEw.held, prices); // 当前 ew 组合净值（现金 + 持仓市值）
       const ewTarget = new Map<string, number>();
       if (nActive > 0) {
         const weight = 1 / nActive;
@@ -419,64 +799,28 @@ export function runRealBacktest(
         });
       }
 
-      // 成交 + 成本（卡弗 protect/unprotect 两条；ew protect）
-      const applyTrades = (
-        held: Map<string, number>,
-        target: Map<string, number>,
-        cashRef: { cash: number },
-        protectedCost: boolean
-      ) => {
-        target.forEach((tgtShares, code) => {
-          const cur = held.get(code) || 0;
-          const delta = tgtShares - cur;
-          if (delta === 0) return;
-          const inst = safeUniverse.find(x => x.code === code)!;
-          const price = prices.get(code) || inst.currentPrice;
-          const turnover = Math.abs(delta) * price;
-          const adv = advMap.get(code) || 0;
-          const participation = adv > 0 ? turnover / adv : 1;
-          const { protBps, unprotBps } = impactBps(participation, advCapRatio, stressLevel);
-          const slipBps = protectedCost ? protBps : unprotBps;
-          const rate = commissionRate(inst) + stampRate(inst, delta > 0 ? 'BUY' : 'SELL') + slipBps / 10000;
-          const cost = turnover * rate;
-          if (delta > 0) cashRef.cash -= (turnover + cost);
-          else cashRef.cash += (turnover - cost);
-          held.set(code, tgtShares);
-        });
-      };
-
-      // 卡弗受保护：以交易前持仓为基准计算成交，并写入 heldCarver
-      const preHeldCarver = new Map(heldCarver); // 交易前持仓快照
-      applyTrades(heldCarver, targetCarver, { get cash() { return cashCarverProt; }, set cash(v) { cashCarverProt = v; } }, true);
-
-      // 卡弗未保护：同一目标持仓，但用【交易前】持仓算 delta 并支付更高冲击成本
-      const unprotRef = { get cash() { return cashCarverUnprot; }, set cash(v) { cashCarverUnprot = v; } };
-      targetCarver.forEach((tgtShares, code) => {
-        const cur = preHeldCarver.get(code) || 0; // 关键：必须是交易前持仓，否则 delta≈0 不成交
-        const delta = tgtShares - cur;
-        if (delta === 0) return;
-        const inst = safeUniverse.find(x => x.code === code)!;
-        const price = prices.get(code) || inst.currentPrice;
-        const turnover = Math.abs(delta) * price;
-        const adv = advMap.get(code) || 0;
-        const participation = adv > 0 ? turnover / adv : 1;
-        const { protBps, unprotBps } = impactBps(participation, advCapRatio, stressLevel);
-        const rate = commissionRate(inst) + stampRate(inst, delta > 0 ? 'BUY' : 'SELL') + unprotBps / 10000;
-        const cost = turnover * rate;
-        if (delta > 0) unprotRef.cash -= (turnover + cost);
-        else unprotRef.cash += (turnover - cost);
-        // 累计规避滑点（受保护相对未保护少付的冲击成本）
-        savedCum += (unprotBps - protBps) / 10000 * turnover;
-        turnoverCum += turnover;
-      });
-      // 等权重
-      applyTrades(heldEw, ewTarget, { get cash() { return cashEw; }, set cash(v) { cashEw = v; } }, true);
+      if (executionMode === 'close') {
+        // 收盘价口径（旧行为/对照）：当日收盘价直接成交（含执行层现金闸门）
+        applyRebalanceAtClose(prices, advMap, targetCarver, ewTarget);
+      } else if (i < endIdx - 1) {
+        // 次日开盘成交：挂起目标，下一交易日开盘执行
+        pending = { carverTarget: targetCarver, ewTarget, advs: advMap };
+      }
     }
 
     // 5. 当日净值
-    const navProt = navOf(cashCarverProt, heldCarver, prices);
-    const navUnprot = navOf(cashCarverUnprot, heldCarver, prices);
-    const navEw = navOf(cashEw, heldEw, prices);
+    const navProt = navOf(bookProt.cash, bookProt.held, prices);
+    // 每日硬约束遥测（2026-12-17 迁入 v2 断言口径）：现金 ≥ 0 且 持仓市值/净值 ≤ 100%
+    if (bookProt.cash < minCash) minCash = bookProt.cash;
+    if (navProt > 0) {
+      const levProt = (navProt - bookProt.cash) / navProt;
+      if (levProt > maxDailyLeverage) maxDailyLeverage = levProt;
+      if (bookProt.cash < -1e-6 || levProt > 1 + 1e-9) levExceedDays++;
+    } else if (bookProt.cash < -1e-6) {
+      levExceedDays++;
+    }
+    const navUnprot = navOf(bookUnprot.cash, bookUnprot.held, prices);
+    const navEw = navOf(bookEw.cash, bookEw.held, prices);
     const navCsi = cashCsi + heldCsi * (csiPriceAt(date) || csiStartPrice || 0);
 
     const eqProt = navProt / totalCap;
@@ -514,12 +858,27 @@ export function runRealBacktest(
     rebalanceCount,
     stressLevel,
     advCapRatio,
+    executionMode,
+    minCommission,
+    suspendedSkips,
+    frozenResumes,
+    cashGateCount,
+    priceScaledCodes,
+    minCash: Number.isFinite(minCash) ? Number(minCash.toFixed(2)) : totalCap,
+    maxDailyLeveragePct: Number((maxDailyLeverage * 100).toFixed(2)),
+    levExceedDays,
   };
 
   return { series: points, metrics, valuationTiltTriggers };
 }
 
-function emptyMetrics(stressLevel: string, advCapRatio: number): BacktestMetrics {
+function emptyMetrics(
+  stressLevel: string,
+  advCapRatio: number,
+  executionMode: 'nextOpen' | 'close' = 'nextOpen',
+  minCommission = 5,
+  priceScaledCodes: string[] = [],
+): BacktestMetrics {
   const z: StrategyMetrics = { totalReturnPct: 0, cagrPct: 0, annVolPct: 0, sharpe: 0, sortino: 0, maxDrawdownPct: 0, calmar: 0, finalEquity: 1 };
   return {
     carver: z,
@@ -532,5 +891,14 @@ function emptyMetrics(stressLevel: string, advCapRatio: number): BacktestMetrics
     advCapRatio,
     benchmarkName: '无基准',
     benchmarkAvailable: false,
+    executionMode,
+    minCommission,
+    suspendedSkips: 0,
+    frozenResumes: 0,
+    cashGateCount: 0,
+    priceScaledCodes,
+    minCash: 0,
+    maxDailyLeveragePct: 0,
+    levExceedDays: 0,
   };
 }

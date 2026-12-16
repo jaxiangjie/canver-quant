@@ -547,6 +547,9 @@ const RAW_INITIAL_INSTRUMENTS: AShareInstrument[] = [
 
 export const INITIAL_INSTRUMENTS: AShareInstrument[] = RAW_INITIAL_INSTRUMENTS.map((inst) => ({
   ...inst,
+  // 模板 K 线全部由 generateHistoricalBars 合成（2026-12-17）：必须显式标记 syntheticBars，
+  // 否则 fallback 模板会被回测/相关性/标量当成真实行情（`!syntheticBars` 过滤失效）。
+  syntheticBars: true,
   // 仅 mock/演示模式：合成 PE/PB 估值序列。真实路径由 parquet bars → generatePricePercentileHistory 派生。
-historicalValuation: generate3YearValuationHistory(inst),
+  historicalValuation: generate3YearValuationHistory(inst),
 }));

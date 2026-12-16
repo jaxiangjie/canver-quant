@@ -232,6 +232,7 @@ export interface PortfolioSummaryStats {
   targetLeveragePct: number;    // 目标净杠杆率 (%) = Math.max(0, targetLeverageRatio - 100)
   maxLeverageLimitPct: number;  // 最大杠杆上限 (%) = 20%
   isLeverageConstrained: boolean; // 是否激活杠杆硬顶约束
+  cashFeasibilityAdjusted?: boolean; // 是否触发过现金可行性约束（缓冲带锁定腿 + 待买腿超可用资金 → 等比缩减待买腿）
   rawTargetLeverageRatio: number; // 原始未约束杠杆率 (%)
   portfolioAnnualVol: number;   // 组合加权年化波动率 (%)
   dailyExpectedRisk: number;    // 组合每日期望风险 (元)
@@ -275,9 +276,10 @@ export interface InstrumentAnalyticsItem {
   instrument: AShareInstrument;
   peTTM: number;
   pb: number;
-  pePercentile: number;
-  pbPercentile: number;
-  compositeValuationPercentile: number;
+  /** 无真实估值历史时缺失（undefined），UI 必须显示 N/A / -，不得用 50 冒充 */
+  pePercentile?: number;
+  pbPercentile?: number;
+  compositeValuationPercentile?: number;
   equityRiskPremium: number; // ERP 股权风险溢价 (1/PE - 10Y国债利率) %
   dividendYield: number;
   valueScore: number;        // 价值安全边际总分 (0 - 100)

@@ -21,6 +21,15 @@ data/*
 !.env.example
 # 本地验收/诊断脚本与截图（CDP 验收工具产物）
 logs/
+# 研究/审计产物（复测结果 JSON、渲染报告、控制台日志等；脚本可重跑复现，不入库）
+output/
+# 临时诊断脚本（前导下划线；正式 diag_* 请按需评审后入库）
+scripts/_diag_*
+# 2026-12 7 腿 ETF 审计一次性脚本（复测产物/output 均为本地研究材料，不入库）
+scripts/diag_512890_511260.ts
+scripts/audit_etf7.ts
+scripts/audit_etf7_fetch.ts
+scripts/audit_etf7_v2.ts
 
 # WorkBuddy 项目记忆/技能目录（本机数据，不入库）
 .workbuddy/

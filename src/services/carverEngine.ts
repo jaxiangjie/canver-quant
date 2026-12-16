@@ -75,9 +75,19 @@ function resolveBufferDecision(
     action = 'SELL';
     recommendedShares = currentShares;
   } else if (currentShares === 0 && targetShares > 0) {
-    withinBuffer = false;
-    action = 'BUY';
-    recommendedShares = targetShares;
+    // 新开仓同样受最低调仓金额门槛约束（2026-12-16 补齐）：旧实现此分支直接 BUY 全部目标股数、
+    // 完全不检查 minTradeAmount（2000 元），会出现「<2000 元的碎股新腿照买、已持仓腿却因 <2000 元不调」的
+    // 双标口径，白白支付最低佣金。补齐后与回差分支同一门槛；低于门槛视为 HOLD（继续空仓）。
+    const minTradeNew = settings.minTradeAmount ?? 2000;
+    if (targetShares * currentPrice < minTradeNew) {
+      withinBuffer = true;
+      action = 'HOLD';
+      recommendedShares = 0;
+    } else {
+      withinBuffer = false;
+      action = 'BUY';
+      recommendedShares = targetShares;
+    }
   } else if (targetShares > 0) {
     const deviationRatio = Math.abs(targetShares - currentShares) / targetShares;
     const threshold = settings.bufferThreshold ?? 0.12;
@@ -90,6 +100,12 @@ function resolveBufferDecision(
       // 卡弗进阶：回差调仓 (Hysteresis Rebalance)
       // 触发后不一脚拉回靶心，而是只调至缓冲带边界（只调超出缓冲带的部分），节省 25%~35% 摩擦成本
       if (settings.hysteresisBuffer !== false) {
+        // ⚠️ 已知边界（2026-12-16 显式记录，公式暂不修改，留待后续迭代）：
+        // 当 floor(targetShares × threshold / 100) × 100 === 0（即 targetShares×12% < 100 股，通常
+        // targetShares < ~1,000 股，如高价债券 ETF 目标 300 股：300×12% = 36 股 → 0 手）时，
+        // bufferDistanceShares = 0 → adjustedDelta = max(100, |Δ| − 0) ≈ |Δ| 向下取整 →
+        // 本次调仓直接一次性调回目标、**没有回差保护**（随后围绕目标在 100 股整手粒度上来回擦边）。
+        // 暂不改成「至少 1 手回差」是避免给整手粒度本就粗的低价目标引入不可达的中间档；后续迭代处理。
         const bufferDistanceShares = Math.floor((targetShares * threshold) / 100) * 100;
         const adjustedDelta = Math.max(100, Math.abs(targetShares - currentShares) - bufferDistanceShares);
         recommendedShares = Math.floor(adjustedDelta / 100) * 100;
@@ -382,6 +398,68 @@ export function calculatePortfolio(
     };
   });
 
+  // 2b. 现金可行性约束（2026-12-16 修复 "缓冲带 × 零杠杆冲突导致负现金"）
+  //   杠杆缩放(2)只作用于 rawTargetShares；缓冲带内不动的腿仍按 currentShares 原样保留、不参与缩放。
+  //   两者叠加可能使 Σ(锁定持仓 + 缩放后目标) 超过可用资金 → 成交后现金为负、隐性杠杆 > 100%
+  //   （7 腿 ETF 在 maxLeverage=0 回测实测：A 超 203/658 天，峰值 102.45%；B 超 137/658 天，峰值 103.88%）。
+  //   修复规则：先锁定缓冲带腿不动 → 卖出腿释放的现金入池 → 可用现金 = (资金上限 − 当前持仓市值)
+  //   + 卖出回收 − 预计全部手续费与滑点；待买金额超过可用现金时仅等比缩减待买腿并向下取整 100 股。
+  //   约束生效后：Σ成交后持仓市值 + 费用 ≤ 资金上限（maxLeverage=0 即 100%），现金 ≥ 0。
+  let cashFeasibilityAdjusted = false;
+  {
+    const priceOf = (p: PositionCalculation) => Math.max(0.001, p.instrument.currentPrice || 1.0);
+    const feeRateOf = (p: PositionCalculation, delta: number) => {
+      const inst = p.instrument;
+      const comm = inst.isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
+      const stamp = (!inst.stampDutyExempt && delta < 0) ? settings.stockStampDuty : 0;
+      return comm + stamp + (settings.slippageBps || 0) / 10000;
+    };
+    const investedBefore = positions.reduce((a, p) => a + (p.currentShares || 0) * priceOf(p), 0);
+    let sellProceeds = 0;
+    let estFees = 0;
+    let buyAmount = 0;
+    const buyLegs: PositionCalculation[] = [];
+    for (const p of positions) {
+      if (p.withinBuffer) continue; // 缓冲带锁定的腿不参与资金分配
+      const cur = p.currentShares || 0;
+      const delta = p.targetShares - cur;
+      if (delta === 0) continue;
+      const price = priceOf(p);
+      const turnover = Math.abs(delta) * price;
+      estFees += turnover * feeRateOf(p, delta);
+      if (delta < 0) sellProceeds += turnover;
+      else {
+        buyAmount += turnover;
+        buyLegs.push(p);
+      }
+    }
+    const availableCash = (maxAllowedPortfolioCapital - investedBefore) + sellProceeds - estFees;
+    if (buyAmount > availableCash && buyAmount > 0) {
+      cashFeasibilityAdjusted = true;
+      const buyScale = Math.max(0, availableCash) / buyAmount;
+      for (const p of buyLegs) {
+        const cur = p.currentShares || 0;
+        const price = priceOf(p);
+        const plannedDelta = p.targetShares - cur;
+        // 仅缩减待买股数；100 股向下取整（不足整手不买）
+        const scaledDelta = Math.max(0, Math.floor((plannedDelta * buyScale) / 100) * 100);
+        const newTarget = cur + scaledDelta;
+        p.targetShares = newTarget;
+        p.targetCapital = Math.round(newTarget * price);
+        p.targetWeight = p.targetCapital / totalCap;
+        p.shareDelta = scaledDelta;
+        p.capitalDelta = Math.round(scaledDelta * price);
+        // 目标变化后重算缓冲带 / 建议执行股数，保持三套字段一致
+        const bd = resolveBufferDecision(cur, newTarget, price, settings);
+        p.withinBuffer = bd.withinBuffer;
+        p.action = bd.action;
+        p.recommendedShares = bd.recommendedShares;
+        const turn = bd.recommendedShares * price;
+        p.estimatedFee = Number((turn * feeRateOf(p, bd.action === 'SELL' ? -1 : 1)).toFixed(1));
+      }
+    }
+  }
+
   const currentEquityValue = positions.reduce((acc, p) => acc + (p?.currentValue || 0), 0);
   const targetEquityValue = positions.reduce((acc, p) => acc + (p?.targetCapital || 0), 0);
   const cashBalance = Math.max(0, totalCap - currentEquityValue);
@@ -432,6 +510,7 @@ export function calculatePortfolio(
       targetLeveragePct,
       maxLeverageLimitPct: Number((maxLeverage * 100).toFixed(0)),
       isLeverageConstrained,
+      cashFeasibilityAdjusted,
       rawTargetLeverageRatio,
       portfolioAnnualVol: Number((portfolioAnnualVol * 100).toFixed(1)),
       dailyExpectedRisk,

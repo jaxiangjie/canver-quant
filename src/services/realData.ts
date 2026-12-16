@@ -19,9 +19,11 @@ const __dirname = path.dirname(__filename);
  * 这里复用同一份数据契约，把后复权日线转成 canver-quant 的 AShareInstrument。
  *
  * 设计：以 src/services/mockData.ts 的 INITIAL_INSTRUMENTS 作为"元数据模板"
- * （保留 category / isETF / isT0 / stampDutyExempt / riskBudgetWeight /
- * currentShares / 估值默认值），用 parquet 真实日线填充
+ * （仅保留 category / isETF / isT0 / stampDutyExempt / name 等静态元数据），用 parquet 真实日线填充
  * currentPrice / preClose / changePct / dailyATR / annualizedVol / bars。
+ * ⚠️ 2026-12-17：模板中的静态持仓/权重/估值字段（currentShares / riskBudgetWeight / dividendYield /
+ * peTTM / pb / pePercentile / pbPercentile / historicalValuation）一律剥离——真实持仓/权重由
+ * store.json 持久化覆盖或组合 bundle 注入，真实估值由 valuationStore / liveMarketSync 提供。
  * 前端 apiClient 已能 hydrate 真实 bars，因此前端零改动即可呈现真实数据。
  */
 
@@ -33,6 +35,26 @@ import { asyncBufferFromFile, parquetReadObjects } from 'hyparquet';
 
 function stripSuffix(code: string): string {
   return code.replace(/\.(SH|SZ)$/i, '');
+}
+
+/**
+ * 剥离 mock 模板里的静态持仓/权重/估值字段（2026-12-17）。
+ * 这些是 mockData 写死的演示值，绝不能流进真实 catalog / 回测（如 512890 dividendYield=4.85、
+ * 静态 pePercentile 等）；真实值只由持久化 store.json、组合 bundle、valuationStore、liveMarketSync 提供。
+ */
+function stripTemplateStaticFields(tpl: AShareInstrument): AShareInstrument {
+  const {
+    currentShares: _currentShares,
+    riskBudgetWeight: _riskBudgetWeight,
+    dividendYield: _dividendYield,
+    peTTM: _peTTM,
+    pb: _pb,
+    pePercentile: _pePercentile,
+    pbPercentile: _pbPercentile,
+    historicalValuation: _historicalValuation,
+    ...rest
+  } = tpl as any;
+  return rest as AShareInstrument;
 }
 
 function mean(a: number[]): number {
@@ -92,6 +114,7 @@ export async function loadRealUniverse(): Promise<AShareInstrument[]> {
   // 按 code 去重、base 优先（tribunal G1c6）：registry 里出现已在基础 catalog 的 code 时
   // 旧版会双列——同一标的带两份风险预算进池，组合权重被静默放大。
   const seenCodes = new Set(INITIAL_INSTRUMENTS.map((t) => stripSuffix(t.code)));
+  const registryWeightByCode = new Map(registryEntries.map((e) => [String(e.code), e.riskBudgetWeight]));
   const allTemplates: typeof INITIAL_INSTRUMENTS = [...INITIAL_INSTRUMENTS];
   for (const t of registryTemplates) {
     const bare = stripSuffix(t.code);
@@ -107,6 +130,9 @@ export async function loadRealUniverse(): Promise<AShareInstrument[]> {
 
   for (const tpl of allTemplates) {
     const code = stripSuffix(tpl.code);
+    const templateBase = stripTemplateStaticFields(tpl);
+    // 静态权重不进真实 catalog：只保留 registry 显式登记的权重（0 = 待 store.json/组合 bundle 注入）
+    const regWeight = registryWeightByCode.get(code) ?? 0;
     let rows: RawRow[] = [];
     try {
       rows = await readRows(code);
@@ -115,8 +141,14 @@ export async function loadRealUniverse(): Promise<AShareInstrument[]> {
     }
     if (!rows.length) {
       // 该标的无 parquet 时回退 mock 模板，保证工作台不崩；
-      // 必须打上 fallback 标记，否则会被误当作真实行情参与回测与相关性计算。
-      out.push({ ...tpl, dataSource: 'fallback' });
+      // 必须打上 fallback + syntheticBars 标记（模板 bars 是合成的），否则会被误当作真实行情参与回测与相关性计算。
+      out.push({
+        ...templateBase,
+        currentShares: 0,
+        riskBudgetWeight: regWeight,
+        syntheticBars: true,
+        dataSource: 'fallback',
+      } as AShareInstrument);
       fallbackCount++;
       continue;
     }
@@ -293,7 +325,9 @@ export async function loadRealUniverse(): Promise<AShareInstrument[]> {
           : rawFactor;
     const marketOr = (v: number) => (factor !== 1 && v > 0 ? Number((v * factor).toFixed(4)) : v);
     out.push({
-      ...tpl,
+      ...templateBase,
+      currentShares: 0,
+      riskBudgetWeight: regWeight,
       currentPrice: marketOr(currentPrice),
       preClose: marketOr(preClose),
       changePct,

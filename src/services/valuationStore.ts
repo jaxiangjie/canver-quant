@@ -272,8 +272,19 @@ export function enrichUniverseValuation(
     const key = isETF ? ETF_INDEX_MAP[six] : six;
     const series = key ? seriesMap.get(key) : undefined;
     if (!key || !series || series.length === 0) {
+      // 无真实估值来源（含无指数映射的行业 ETF，如 512890；以及冷启动期个股）：
+      // 统一删除 pePercentile/pbPercentile，绝不保留 mock 模板/持久化残留的假分位。
+      const cleaned: any = { ...inst };
+      delete cleaned.pePercentile;
+      delete cleaned.pbPercentile;
+      delete cleaned.valuationSource;
+      if (isETF) {
+        // ETF 自身无 PE/PB，无映射指数可算时清 0（hasValuation 保持 false）
+        cleaned.peTTM = 0;
+        cleaned.pb = 0;
+      }
       skipped++;
-      return inst;
+      return cleaned as AShareInstrument;
     }
     const pePct = percentileFromSeries(series, 'pe');
     const pbPct = percentileFromSeries(series, 'pb');

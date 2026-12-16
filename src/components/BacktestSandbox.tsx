@@ -65,6 +65,9 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
   const [advCapRatio, setAdvCapRatio] = useState<number>(0.20); // 默认 20%
   const [stressLevel, setStressLevel] = useState<'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH'>('EXTREME_STRESS');
   const [showUnprotected, setShowUnprotected] = useState<boolean>(true);
+  // 成交价口径（2026-12-16 对齐审计 v2）：默认「信号日收盘定价 → 次日开盘成交」；
+  // 保留「当日收盘成交」选项仅作对照（旧口径，已不推荐）。
+  const [execPriceMode, setExecPriceMode] = useState<'nextOpen' | 'close'>('nextOpen');
 
   const [dataPoints, setDataPoints] = useState<BacktestDataPoint[]>([]);
   const [metrics, setMetrics] = useState<BacktestMetrics | null>(null);
@@ -160,6 +163,7 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
           benchmark: benchmark ?? undefined,
           startDate: rangeStart || undefined,
           endDate: rangeEnd || undefined,
+          executionPrice: execPriceMode,
         });
         if (!cancelled) {
           setDataPoints(series);
@@ -180,7 +184,7 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [barsUniverse, barsLoading, advCapRatio, stressLevel, settings, benchmark, rangeStart, rangeEnd]);
+  }, [barsUniverse, barsLoading, advCapRatio, stressLevel, settings, benchmark, rangeStart, rangeEnd, execPriceMode]);
 
   // 分年拆解（2026-12-02）：直接复用已有 series，零新增请求。
   // 年收益 = 本年最后交易日净值 / 上年最后交易日净值 - 1（跨年不漏掉首日涨幅）。
@@ -600,7 +604,24 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
                 {label}
               </button>
             ))}
-            <span className="ml-auto text-[11px] text-slate-500 font-mono">
+            <span className="ml-auto flex items-center gap-1 text-[11px] text-slate-400">
+              <span className="text-slate-500">成交价</span>
+              <button
+                onClick={() => setExecPriceMode('nextOpen')}
+                className={`px-2 py-0.5 rounded transition-colors ${execPriceMode === 'nextOpen' ? 'bg-emerald-700 text-white font-semibold' : 'bg-slate-800/80 text-slate-400 hover:text-white'}`}
+                title="信号日收盘定价，次一交易日开盘价成交（默认）；停牌股跳过并冻结持仓直到复牌"
+              >
+                次日开盘（默认）
+              </button>
+              <button
+                onClick={() => setExecPriceMode('close')}
+                className={`px-2 py-0.5 rounded transition-colors ${execPriceMode === 'close' ? 'bg-amber-700 text-white font-semibold' : 'bg-slate-800/80 text-slate-400 hover:text-white'}`}
+                title="旧口径对照：信号日收盘价直接成交（不使用，仅作 A/B 对比）"
+              >
+                当日收盘（对照）
+              </button>
+            </span>
+            <span className="text-[11px] text-slate-500 font-mono">
               {metrics ? `${metrics.startDate} ~ ${metrics.endDate}` : '—'}
             </span>
           </div>
@@ -614,7 +635,9 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
                   真实回测绩效 ({metrics.startDate} ~ {metrics.endDate} · {metrics.rebalanceCount} 次再平衡)
                 </h3>
                 <span className="text-[11px] text-slate-500 font-mono">
-                  ADV上限 {(metrics.advCapRatio * 100).toFixed(0)}% · 压力场景 {metrics.stressLevel === 'LIQUIDITY_CRUNCH' ? '流动性枯竭' : metrics.stressLevel === 'EXTREME_STRESS' ? '极端恐慌' : '常态'}
+                  ADV上限 {(metrics.advCapRatio * 100).toFixed(0)}% · 压力场景 {metrics.stressLevel === 'LIQUIDITY_CRUNCH' ? '流动性枯竭' : metrics.stressLevel === 'EXTREME_STRESS' ? '极端恐慌' : '常态'} · 成交 {metrics.executionMode === 'nextOpen' ? '次日开盘' : '当日收盘(旧口径)'} · 最低佣金 {metrics.minCommission}元
+                  {metrics.suspendedSkips > 0 ? ` · 停牌冻结 ${metrics.suspendedSkips}次` : ''}
+                  {metrics.cashGateCount > 0 ? ` · 现金闸门 ${metrics.cashGateCount}次` : ''}
                 </span>
               </div>
               <div className="grid grid-cols-4 gap-2 text-xs">

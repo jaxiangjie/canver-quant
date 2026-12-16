@@ -654,6 +654,16 @@ async function finalizeCatalog(base: any[]): Promise<any[]> {
   } catch (err: any) {
     console.warn('[valuation] enrich failed:', err?.message);
   }
+  // 估值分位兜底净化（2026-12-17）：凡没有真实估值来源标记（valuationSource）的标的，
+  // 一律删除 pePercentile / pbPercentile —— 防止任何模板残留或旧持久化把假分位带进 catalog。
+  base = base.map((inst: any) => {
+    if (inst?.pePercentile === undefined && inst?.pbPercentile === undefined) return inst;
+    if (inst?.valuationSource === 'direct' || inst?.valuationSource === 'index_mapped') return inst;
+    const cleaned: any = { ...inst };
+    delete cleaned.pePercentile;
+    delete cleaned.pbPercentile;
+    return cleaned;
+  });
 
   // 4. 基本面与财务质量富化：注入 ROE、净利润同比、营收同比、股息率与价值陷阱评分
   try {

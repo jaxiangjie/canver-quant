@@ -99,12 +99,13 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
   // Simulated Metrics for Selected Instrument
   const simulatedData = useMemo(() => {
     if (!selectedItem) return null;
-    const effPEPct = simPEPercentile !== null ? simPEPercentile : selectedItem.pePercentile;
+    const effPEPct = simPEPercentile !== null ? simPEPercentile : (selectedItem.pePercentile ?? 50);
+    const effPBPct = selectedItem.pbPercentile ?? 50;
     const effVol = simVolPct !== null ? (simVolPct / 100) : selectedItem.annualizedVol;
     
     // Carver Position Simulation
     const isBondOrCommodity = selectedItem.instrument.category === 'bond_etf' || selectedItem.instrument.category === 'commodity_etf';
-    const effectiveValuationPct = isBondOrCommodity ? 50 : Math.round(effPEPct * 0.55 + selectedItem.pbPercentile * 0.45);
+    const effectiveValuationPct = isBondOrCommodity ? 50 : Math.round(effPEPct * 0.55 + effPBPct * 0.45);
     
     // Valuation Multiplier
     let valMultiplier = 1.0;
@@ -381,13 +382,15 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
                           ) : (
                             <div className="flex flex-col items-end">
                               <span className="text-slate-200">{item.peTTM > 0 ? item.peTTM.toFixed(1) : '--'}</span>
-                              {item.peTTM > 0 ? (
+                              {item.peTTM > 0 && item.pePercentile != null ? (
                                 <span className={`text-[10px] font-semibold ${
                                   item.pePercentile < 30 ? 'text-emerald-400' :
                                   item.pePercentile > 70 ? 'text-rose-400' : 'text-slate-400'
                                 }`}>
                                   {item.pePercentile}% 分位
                                 </span>
+                              ) : item.peTTM > 0 ? (
+                                <span className="text-[10px] text-slate-400">分位 N/A</span>
                               ) : (
                                 <span className="text-[10px] text-slate-400">无估值数据</span>
                               )}
@@ -618,11 +621,11 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
               <div className="space-y-1.5 text-xs font-mono pt-3 border-t border-slate-800">
                 <div className="flex justify-between">
                   <span className="text-slate-400">PE-TTM:</span>
-                  <span className="text-slate-200">{selectedItem.peTTM > 0 ? `${selectedItem.peTTM.toFixed(1)} (${selectedItem.pePercentile}% 分位)` : '-- (无估值数据)'}</span>
+                  <span className="text-slate-200">{selectedItem.peTTM > 0 ? `${selectedItem.peTTM.toFixed(1)} (${selectedItem.pePercentile != null ? `${selectedItem.pePercentile}% 分位` : '分位 N/A'})` : '-- (无估值数据)'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">市净率 PB:</span>
-                  <span className="text-slate-200">{selectedItem.pb > 0 ? `${selectedItem.pb.toFixed(2)} (${selectedItem.pbPercentile}% 分位)` : '-- (无估值数据)'}</span>
+                  <span className="text-slate-200">{selectedItem.pb > 0 ? `${selectedItem.pb.toFixed(2)} (${selectedItem.pbPercentile != null ? `${selectedItem.pbPercentile}% 分位` : '分位 N/A'})` : '-- (无估值数据)'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">股息率:</span>

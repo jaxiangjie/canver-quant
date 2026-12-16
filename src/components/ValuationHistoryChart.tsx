@@ -14,9 +14,9 @@ interface ValuationHistoryChartProps {
   instrumentName: string;
   instrumentCode: string;
   isCommodityOrBond: boolean;
-  currentPEPercentile: number;
-  currentPBPercentile: number;
-  currentComposite: number;
+  currentPEPercentile?: number;
+  currentPBPercentile?: number;
+  currentComposite?: number;
 }
 
 export const ValuationHistoryChart: React.FC<ValuationHistoryChartProps> = ({
