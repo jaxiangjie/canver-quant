@@ -1,5 +1,9 @@
 import { AShareInstrument, CarverSettings, CustomPortfolio, CustomPortfolioItem, InstrumentBundle } from '../types/ashare';
-import { calculateInstrumentPosition, DEFAULT_CARVER_SETTINGS } from './carverEngine';
+import {
+  calculatePortfolio,
+  DEFAULT_CARVER_SETTINGS,
+  type PortfolioCorrelationOverride,
+} from './carverEngine';
 
 export const PORTFOLIO_COLLECTION_STORAGE_KEY = 'carver_custom_portfolios_library_v2';
 export const PORTFOLIO_SELECTED_SLOTS_KEY = 'carver_portfolio_slots_selection_v2';
@@ -397,7 +401,8 @@ export interface CarverAllocationResult {
 export function calculateCarverDynamicAllocation(
   portfolio: CustomPortfolio,
   catalog: AShareInstrument[],
-  customSettings?: CarverSettings
+  customSettings?: CarverSettings,
+  corrOverride?: PortfolioCorrelationOverride | null,
 ): CarverAllocationResult {
   const settings: CarverSettings = {
     ...DEFAULT_CARVER_SETTINGS,
@@ -436,15 +441,33 @@ export function calculateCarverDynamicAllocation(
     };
   }
 
-  // 构建临时 universe 用于传给 calculateInstrumentPosition
-  const tempUniverse: AShareInstrument[] = tradableItems.map(it => {
+  // 若组合项已全部显式配置有效 riskBudgetWeight，则归一化使用；否则退回等权 1/N
+  const hasExplicitWeights =
+    tradableItems.every((it) => typeof it.riskBudgetWeight === 'number' && Number.isFinite(it.riskBudgetWeight) && it.riskBudgetWeight > 0);
+  const weightSum = hasExplicitWeights
+    ? tradableItems.reduce((s, it) => s + (it.riskBudgetWeight as number), 0)
+    : 0;
+
+  // 构建临时 universe 供 calculatePortfolio 统一做 IDM、单腿封顶、组合级无杠杆/杠杆缩放与整手取整
+  const hasRealDataByIdx: boolean[] = [];
+  const tempUniverse: AShareInstrument[] = tradableItems.map((it, idx) => {
+    const riskW = hasExplicitWeights && weightSum > 0
+      ? (it.riskBudgetWeight as number) / weightSum
+      : 1.0 / tradableItems.length;
     const fromCat = catalogMap.get(it.code) || catalogMap.get(it.code.split('.')[0]);
     if (fromCat) {
+      const hasReal =
+        fromCat.dataSource !== 'fallback' &&
+        (!fromCat.syntheticBars || (fromCat.barsCount ?? fromCat.bars?.length ?? 0) >= 60);
+      hasRealDataByIdx[idx] = hasReal;
       return {
         ...fromCat,
-        riskBudgetWeight: 1.0 / tradableItems.length,
+        // 组合速算按「从零重算理想目标仓位」口径，不继承全局 store.json 持仓（否则现金闸门会按旧持仓锁定）
+        currentShares: 0,
+        riskBudgetWeight: riskW,
       };
     }
+    hasRealDataByIdx[idx] = false;
     // 池外自选标的：构造合法对象
     const p = it.currentPrice && it.currentPrice > 0 ? it.currentPrice : 1.0;
     const vol = it.annualizedVol ?? 0.25;
@@ -461,42 +484,40 @@ export function calculateCarverDynamicAllocation(
       changePct: 0,
       dailyATR: Number((p * (vol / 15.8)).toFixed(4)),
       annualizedVol: vol,
-      riskBudgetWeight: 1.0 / tradableItems.length,
-      currentShares: Math.floor((it.amount / p) / 100) * 100,
+      riskBudgetWeight: riskW,
+      currentShares: 0,
+      syntheticBars: true,
       bars: [],
     };
   });
+
+  const { positions, summary } = calculatePortfolio(tempUniverse, settings, corrOverride);
 
   let totalAllocated = 0;
   const updatedItems: CustomPortfolioItem[] = [];
 
   tradableItems.forEach((it, idx) => {
-    const inst = tempUniverse[idx];
-    const pos = calculateInstrumentPosition(inst, tempUniverse, settings);
+    const pos = positions[idx];
+    const inst = pos?.instrument ?? tempUniverse[idx];
     const p = Math.max(0.01, inst.currentPrice);
-    
-    // 目标金额 = 目标股数 * 最新市价 (必须遵守向下整手 100 股)
-    let targetAmt = Math.round((pos.targetShares * p) / 100) * 100;
-
-    // 单标的硬风控上限 (默认不超过 25%)——cap 的是持仓金额，应使用 PositionCap 字段
-    // （与 carverEngine 内部 cap 同源；RiskCap 是风险权重口径，两者语义不同）
-    const maxCap = Math.round(portfolio.totalCapital * (settings.maxInstrumentPositionCap ?? 0.25));
-    if (targetAmt > maxCap) targetAmt = maxCap;
+    // 直接采用组合层（含 IDM + 单腿/债券帽 + maxLeverage 缩放 + 现金可行性约束）后的目标市值
+    const targetAmt = pos ? pos.targetCapital : 0;
 
     totalAllocated += targetAmt;
 
-    // 诚实性：池外自选标的（catalog 未收录）无 bars，EWMAC/年线信号缺席，
-    // forecastScalar 恒 0 → 乘数 1.0x。这是「数据缺失下的中性降级」而非真实中性信号，
-    // notes 不得谎报「中性震荡区间」（与 mock 假分位同类问题）。
-    const hasRealBars = Array.isArray(inst.bars) && inst.bars.length >= 60;
+    // 诚实性：池外自选标的（catalog 未收录）无真实行情，EWMAC/年线信号缺席，
+    // forecastScalar 恒 0 → 乘数 1.0x。notes 不得谎报「中性震荡区间」。
+    const hasRealBars = hasRealDataByIdx[idx];
+    const scalar = pos?.forecastScalar ?? 0;
+    const mult = pos?.scalarMultiplier ?? 1;
     let note = hasRealBars
-      ? `标量 ${pos.forecastScalar > 0 ? '+' : ''}${pos.forecastScalar.toFixed(1)} (乘数 ${pos.scalarMultiplier.toFixed(2)}x)`
+      ? `标量 ${scalar > 0 ? '+' : ''}${scalar.toFixed(1)} (乘数 ${mult.toFixed(2)}x)`
       : `无行情数据（池外自选，未接入 parquet），信号缺席，按中性 1.0x 配置——建议以官方池标的替代`;
     if (!hasRealBars) {
       // 已含说明，不再追加信号解读
-    } else if (pos.forecastScalar <= -5) {
+    } else if (scalar <= -5) {
       note += '；跌破均线/负动量，Carver 强制压降仓位防守';
-    } else if (pos.forecastScalar >= 5) {
+    } else if (scalar >= 5) {
       note += '；站上年线/正动量，释放进攻仓位';
     } else {
       note += '；中性震荡区间';
@@ -526,11 +547,12 @@ export function calculateCarverDynamicAllocation(
   }
 
   const equityRatio = ((totalAllocated / portfolio.totalCapital) * 100).toFixed(1);
+  const idmTag = `IDM=${summary.carverIDM.toFixed(2)}${summary.isLeverageConstrained ? `·已按杠杆上限${summary.maxLeverageLimitPct}%缩放` : ''}`;
   return {
     items: updatedItems,
     allocatedCapital: totalAllocated,
     cashReserve,
-    message: `Carver 动态策略计算完毕: 权益配置仓位 ${equityRatio}% (¥${totalAllocated.toLocaleString()})，保留现金安全垫 ¥${cashReserve.toLocaleString()}`,
+    message: `Carver 动态策略计算完毕 (${idmTag}): 权益配置仓位 ${equityRatio}% (¥${totalAllocated.toLocaleString()})，保留现金安全垫 ¥${cashReserve.toLocaleString()}`,
   };
 }
 

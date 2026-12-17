@@ -32,8 +32,8 @@ check('存在 etf7_beanmeal 且无旧 id etf7_leg_maiphi_20261216', !!pf && !pfD
 check('显示名 = 7腿ETF-豆粕（观察）', pf?.name === '7腿ETF-豆粕（观察）', pf?.name);
 const codes = (pf?.items ?? []).map((it) => bare(it.code));
 check(
-  '7 腿清单含 513110、不含 513100',
-  codes.length === 7 && codes.includes('513110') && !codes.includes('513100') && ['511260', '512890', '159915', '513130', '518880', '159985'].every((c) => codes.includes(c)),
+  '7 腿清单含 513100、不含 513110',
+  codes.length === 7 && codes.includes('513100') && !codes.includes('513110') && ['511260', '512890', '159915', '513130', '518880', '159985'].every((c) => codes.includes(c)),
   codes.join(','),
 );
 check(

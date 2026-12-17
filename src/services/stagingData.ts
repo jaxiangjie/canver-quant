@@ -30,6 +30,7 @@ import { spawn } from 'node:child_process';
 import type { AShareInstrument } from '../types/ashare';
 import { codeToTencentSymbol } from './liveMarketSync';
 import { scanAndRescaleBreaks, type BreakFinding } from './breakDetection';
+import { computeRealizedAnnualVol, REALIZED_VOL_WINDOW, VOL_MIN_FLOOR } from './carverEngine';
 
 export type { BreakFinding };
 
@@ -323,15 +324,9 @@ export function detectAndFixBreaks(bars: StagingBar[]): {
 }
 
 function computeAnnualizedVol(bars: StagingBar[]): number {
-  const n = bars.length;
-  if (n < 30) return 0;
-  const rets: number[] = [];
-  for (let i = Math.max(1, n - 121); i < n; i++) {
-    rets.push((bars[i].close - bars[i - 1].close) / bars[i - 1].close);
-  }
-  const m = rets.reduce((s, x) => s + x, 0) / rets.length;
-  const v = rets.reduce((s, x) => s + (x - m) ** 2, 0) / (rets.length - 1);
-  return Number((Math.sqrt(v) * Math.sqrt(250)).toFixed(4));
+  if (bars.length < 30) return 0;
+  const vol = computeRealizedAnnualVol(bars.map((b) => b.close), REALIZED_VOL_WINDOW);
+  return vol > 0 ? Number(Math.max(VOL_MIN_FLOOR, vol).toFixed(4)) : 0;
 }
 
 /** 简单的 6 位 A 股代码校验（池外拉取的目标必须是可拉取的 A 股/ETF） */

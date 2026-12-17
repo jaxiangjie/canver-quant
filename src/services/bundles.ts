@@ -8,14 +8,16 @@ export type { InstrumentBundle, BundleItem } from '../types/ashare';
  * 因此「换组合测试」在引擎侧只是换一个传入数组，零改动。
  */
 export const BALANCED9_ID = 'balanced9';
-export const POORLAB11_ID = 'poorlab11';
 export const SELECT_ETF5_ID = 'select_etf5';
+export const ETF7_BEANMEAL_ID = 'etf7_beanmeal';
+/** @deprecated 2026-12-17 已从 DEFAULT_BUNDLES 弃用下线，仅保留常量兼容历史研究脚本 */
+export const POORLAB11_ID = 'poorlab11';
 
 export const DEFAULT_BUNDLES: InstrumentBundle[] = [
   {
     id: BALANCED9_ID,
-    name: '核心 9 腿（股债金）',
-    description: '2026-11-26 定稿：红利/十年国债/美的/中远/神华/纳指/黄金/牧原/鱼跃，等权 1/9；债券腿受 maxBondCap 20% 上限约束。近8年卡弗年化约18.8%/夏普1.30/回撤-11.2%，全样本约13.5%/0.98/-17.1%（100万，18%目标波动，含全部摩擦成本）',
+    name: '核心 9 腿（股债金豆粕）',
+    description: '2026-12-17 升级（鱼跃→豆粕ETF）：红利/十年国债/美的/中远/神华/纳指/黄金/牧原/豆粕，等权 1/9；债券腿受 maxBondCap 20% 上限约束。12.3年实测年化19.03%/夏普1.45/回撤-14.47%，近6.9年全腿齐16.53%/1.33/-10.15%，全样本11.97%/1.00/-16.38%（100万，maxLeverage=0，NORMAL含摩擦）',
     items: [
       { id: '512890', riskBudgetWeight: 1 / 9 }, // 红利低波 ETF
       { id: '511260', riskBudgetWeight: 1 / 9 }, // 十年国债 ETF（2026-11-26 晋升入池；引擎 maxBondCap=20% 自动限仓）
@@ -25,7 +27,7 @@ export const DEFAULT_BUNDLES: InstrumentBundle[] = [
       { id: '513100', riskBudgetWeight: 1 / 9 }, // 纳指 ETF
       { id: '518880', riskBudgetWeight: 1 / 9 }, // 黄金 ETF
       { id: '002714', riskBudgetWeight: 1 / 9 }, // 牧原股份
-      { id: '002223', riskBudgetWeight: 1 / 9 }, // 鱼跃医疗
+      { id: '159985', riskBudgetWeight: 1 / 9 }, // 豆粕 ETF（替代原鱼跃医疗，跨资产零相关分散）
     ],
   },
   {
@@ -41,21 +43,20 @@ export const DEFAULT_BUNDLES: InstrumentBundle[] = [
     ],
   },
   {
-    id: POORLAB11_ID,
-    name: 'poorlab 11 腿（个股）',
-    description: '上一级 pool-lab 定稿生产名单，等权 9.09%/腿，目标 σ_T≈18–22%',
+    id: ETF7_BEANMEAL_ID,
+    name: '7 腿 ETF（豆粕）',
+    description:
+      '全 ETF 等权 1/7：十年国债 511260 / 红利低波 512890 / 创业板 159915 / 纳指100 513100 / 恒生科技 513130 / 黄金 518880 / 豆粕 159985。阶段3 B0 实测（2022-06-15→2026-12-16，100万，NORMAL 含摩擦）年化 10.17% / 夏普 0.79 / 回撤 −10.87%（STRESS 10.14% / 0.79），以回测 Tab 实测为准',
+    settingsOverrides: { maxLeverage: 0 },
+    leverageLocked: true,
     items: [
-      { id: '601288', riskBudgetWeight: 1 / 11 }, // 农业银行
-      { id: '601318', riskBudgetWeight: 1 / 11 }, // 中国平安
-      { id: '601857', riskBudgetWeight: 1 / 11 }, // 中国石油（与均衡池共用）
-      { id: '600886', riskBudgetWeight: 1 / 11 }, // 国投电力
-      { id: '601088', riskBudgetWeight: 1 / 11 }, // 中国神华
-      { id: '601919', riskBudgetWeight: 1 / 11 }, // 中远海控
-      { id: '601899', riskBudgetWeight: 1 / 11 }, // 紫金矿业
-      { id: '000333', riskBudgetWeight: 1 / 11 }, // 美的集团
-      { id: '600660', riskBudgetWeight: 1 / 11 }, // 福耀玻璃
-      { id: '002714', riskBudgetWeight: 1 / 11 }, // 牧原股份
-      { id: '002223', riskBudgetWeight: 1 / 11 }, // 鱼跃医疗
+      { id: '511260', riskBudgetWeight: 1 / 7 }, // 十年国债 ETF
+      { id: '512890', riskBudgetWeight: 1 / 7 }, // 红利低波 ETF
+      { id: '159915', riskBudgetWeight: 1 / 7 }, // 创业板 ETF
+      { id: '513100', riskBudgetWeight: 1 / 7 }, // 纳指 100 ETF
+      { id: '513130', riskBudgetWeight: 1 / 7 }, // 恒生科技 ETF
+      { id: '518880', riskBudgetWeight: 1 / 7 }, // 黄金 ETF
+      { id: '159985', riskBudgetWeight: 1 / 7 }, // 豆粕 ETF
     ],
   },
 ];

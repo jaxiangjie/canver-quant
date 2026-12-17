@@ -16,6 +16,32 @@ import { computeUniverseCorrelationMatrix } from './correlationEngine';
 export const IDM_CORRELATION_WINDOW = 60;
 
 /**
+ * 统一的已实现年化波动率口径（2026-12-17）：
+ * 120 日对数收益率总体标准差 × √250，实盘加载 / staging / 回测快照共用，
+ * 避免各自用简单收益样本方差或缺少下限导致 511260 等低波债券实盘与回测口径分裂。
+ */
+export const REALIZED_VOL_WINDOW = 120;
+export const VOL_MIN_FLOOR = 0.05;
+
+export function computeRealizedAnnualVol(
+  closes: number[],
+  window: number = REALIZED_VOL_WINDOW,
+): number {
+  if (!Array.isArray(closes) || closes.length < 2) return 0;
+  const slice = closes.slice(-(window + 1));
+  const rets: number[] = [];
+  for (let i = 1; i < slice.length; i++) {
+    const p = slice[i - 1];
+    const c = slice[i];
+    if (p > 0 && c > 0) rets.push(Math.log(c / p));
+  }
+  if (rets.length < 2) return 0;
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const variance = rets.reduce((a, b) => a + (b - mean) * (b - mean), 0) / rets.length;
+  return Math.sqrt(variance) * Math.sqrt(250);
+}
+
+/**
  * 真实 K 线口径的相关性结果（2026-10-15 新增）。
  * 浏览器 universe 的 bars 是合成的，`computeUniverseCorrelationMatrix` 会把标的全部过滤 →
  * IDM 静默退化为 1.00、ρ 退化为 0。调用方（App）用 `ensureRealBars` 拉到真实 K 线后算好传入。

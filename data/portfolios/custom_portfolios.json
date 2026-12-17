@@ -83,7 +83,7 @@
     {
       "id": "etf7_beanmeal",
       "name": "7腿ETF-豆粕（观察）",
-      "description": "7 腿全 ETF 候选池等权 1/7（模拟观察仓）：十年国债 511260 / 红利低波 512890 / 创业板 159915 / 纳指100 513110 / 恒生科技 513130 / 黄金 518880 / 豆粕 159985。初始状态 100% 现金 1,000,000 元、0 持仓：items[].amount = 当前持仓市值（初始 0），riskBudgetWeight = 目标等风险预算 1/7；显式锁定 maxLeverage=0（纯多头无杠杆），沿用系统原生参数（月度再平衡、targetAnnualVol 18%、单腿上限 25%、债券上限 20%、maxIDM 1.80、缓冲带 12%）。仅观察跟进，不改 DEFAULT_BUNDLES 与原 12 腿个股池。",
+      "description": "7 腿全 ETF 候选池等权 1/7（模拟观察仓）：十年国债 511260 / 红利低波 512890 / 创业板 159915 / 纳指100 513100 / 恒生科技 513130 / 黄金 518880 / 豆粕 159985。初始状态 100% 现金 1,000,000 元、0 持仓：items[].amount = 当前持仓市值（初始 0），riskBudgetWeight = 目标等风险预算 1/7；显式锁定 maxLeverage=0（纯多头无杠杆），沿用系统原生参数（月度再平衡、targetAnnualVol 18%、单腿上限 25%、债券上限 20%、maxIDM 1.80、缓冲带 12%）。仅观察跟进，不改 DEFAULT_BUNDLES 与原 12 腿个股池。",
       "totalCapital": 1000000,
       "isOfficial": false,
       "updatedAt": "2026-12-16T23:33:59.000Z",
@@ -129,8 +129,8 @@
         },
         {
           "id": "etf7_4",
-          "code": "513110.SH",
-          "name": "纳指ETF华泰柏瑞",
+          "code": "513100.SH",
+          "name": "纳指ETF (QDII)",
           "category": "qdii_etf",
           "amount": 0,
           "riskBudgetWeight": 0.14285714285714285,

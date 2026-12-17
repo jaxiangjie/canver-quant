@@ -9,6 +9,8 @@ import {
 } from '../types/ashare';
 import { PaperTradingPanel } from './PaperTradingPanel';
 import { AShareDataService } from '../services/apiClient';
+import { computeUniverseCorrelationMatrix } from '../services/correlationEngine';
+import { IDM_CORRELATION_WINDOW, type PortfolioCorrelationOverride } from '../services/carverEngine';
 import {
   loadAllPortfolios,
   saveAllPortfolios,
@@ -375,13 +377,34 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
   // 旧版直接写回 targetId 的 items —— ① 点一下就把模板组合的金额改掉；
   // ② 多次速算只能存活最后一次，导致 A/B 两侧其实是"同一组合的两个时间点"，
   //    筛选失去意义。现在：源组合不动，新候选追加进库并自动落到槽位 B。
-  const handleCarverDynamicStrategy = (targetId: string) => {
+  const handleCarverDynamicStrategy = async (targetId: string) => {
     const target = portfolios.find((p) => p.id === targetId);
     if (!target || !target.items.length) {
       alert('该组合中暂无标的，请先添加标的。');
       return;
     }
-    const res = calculateCarverDynamicAllocation(target, universe, settings);
+    // 浏览器 universe 的 bars 是合成瘦身态：拉真实尾部 K 线算 60 日 IDM override（失败则优雅退化）
+    let corrOverride: PortfolioCorrelationOverride | null = null;
+    try {
+      const bareSet = new Set(target.items.filter((it) => it.code !== 'CASH').map((it) => it.code.split('.')[0]));
+      const poolInsts = universe.filter((u) => bareSet.has(u.id) || bareSet.has(u.code.split('.')[0]));
+      if (poolInsts.length >= 2) {
+        const withBars = await AShareDataService.ensureRealBars(poolInsts, { limit: 90 });
+        const usable = withBars.filter((i) => !i.syntheticBars);
+        if (usable.length >= 2) {
+          const r = computeUniverseCorrelationMatrix(usable, IDM_CORRELATION_WINDOW);
+          corrOverride = {
+            idm: r.carverIDM,
+            avgCorrelation: r.averageUniverseCorrelation,
+            legCount: usable.length,
+            codes: usable.map((i) => i.id).sort(),
+          };
+        }
+      }
+    } catch {
+      corrOverride = null;
+    }
+    const res = calculateCarverDynamicAllocation(target, universe, settings, corrOverride);
 
     // 候选命名：<源组合> → 动态 vN（同名自动递增，连点不会出现重名候选）
     const baseName = `${target.name} → 动态`;

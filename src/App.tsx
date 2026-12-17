@@ -58,11 +58,13 @@ const ACTIVE_KEY = 'canver.activeBundle.v2';
 const LEGACY_BUNDLES_KEY = 'canver.bundles.v1';
 const LEGACY_ACTIVE_KEY = 'canver.activeBundle.v1';
 
+const RETIRED_BUNDLE_IDS = new Set<string>(['poorlab11']);
+
 function mergeWithDefaults(stored: InstrumentBundle[]): InstrumentBundle[] {
   const builtinIds = new Set(DEFAULT_BUNDLES.map((b) => b.id));
   // 内置组合：一律用代码定义（含新成分/名称/权重），不让 localStorage 旧定义遮蔽。
-  // 非内置（自定义 + imported 槽位）：原样保留，保留用户数据与顺序。
-  const customs = stored.filter((b) => !builtinIds.has(b.id));
+  // 非内置（自定义 + imported 槽位）：原样保留，过滤已弃用组合（防 localStorage 旧副本复活）。
+  const customs = stored.filter((b) => !builtinIds.has(b.id) && !RETIRED_BUNDLE_IDS.has(b.id));
   return [...DEFAULT_BUNDLES, ...customs];
 }
 
@@ -96,7 +98,8 @@ function persistBundles(b: InstrumentBundle[]) {
 }
 function loadActiveId(): string {
   try {
-    return localStorage.getItem(ACTIVE_KEY) || BALANCED9_ID;
+    const id = localStorage.getItem(ACTIVE_KEY);
+    return id && !RETIRED_BUNDLE_IDS.has(id) ? id : BALANCED9_ID;
   } catch {
     return BALANCED9_ID;
   }

@@ -1,5 +1,5 @@
 import { AShareInstrument, AShareBar, BacktestDataPoint, CarverSettings } from '../types/ashare';
-import { calculatePortfolio, computeCommission } from './carverEngine';
+import { calculatePortfolio, computeCommission, computeRealizedAnnualVol, REALIZED_VOL_WINDOW, VOL_MIN_FLOOR } from './carverEngine';
 import { loadValuationSeries, getAsOfValuation, ETF_INDEX_MAP } from './valuationStore';
 
 type StressLevel = 'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH';
@@ -117,8 +117,7 @@ function buildSnapshot(inst: AShareInstrument, prefix: AShareInstrument['bars'])
   const last = prefix[prefix.length - 1];
   const prev = prefix.length >= 2 ? prefix[prefix.length - 2] : last;
   const closes = prefix.map(b => b.close);
-  const volRets = logReturns(closes, 120); // 120日窗口估计波动率，稳定性优于20/60日
-  const annVol = std(volRets) * Math.sqrt(TRADING_DAYS);
+  const annVol = computeRealizedAnnualVol(closes, REALIZED_VOL_WINDOW);
   const atrWindow = prefix.slice(-20).map(b => b.atr20 ?? (b.high - b.low));
   const atr = atrWindow.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0) / Math.max(1, atrWindow.length);
 
@@ -128,7 +127,7 @@ function buildSnapshot(inst: AShareInstrument, prefix: AShareInstrument['bars'])
     currentPrice: last.close,
     preClose: prev.close,
     changePct: prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0,
-    annualizedVol: Math.max(0.05, annVol),
+    annualizedVol: Math.max(VOL_MIN_FLOOR, annVol),
     dailyATR: Math.max(0.001, atr),
     // 强制清空派生/前视字段（2026-12-17）：快照必须只用截至当日的 prefix bars 重算标量。
     // 若透传服务端下发的 signals（用最新全历史算的），回测每个历史再平衡日都会偷看未来标量。

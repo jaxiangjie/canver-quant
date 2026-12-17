@@ -5,6 +5,7 @@ import { AShareInstrument, AShareBar } from '../types/ashare';
 import { INITIAL_INSTRUMENTS } from './mockData';
 import { registryToTemplates, getHfqToMarketFactors, readPoolRegistry } from './stagingData';
 import { scanAndRescaleBreaks, detectSyntheticAmount } from './breakDetection';
+import { computeRealizedAnnualVol, REALIZED_VOL_WINDOW, VOL_MIN_FLOOR } from './carverEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,14 +61,6 @@ function stripTemplateStaticFields(tpl: AShareInstrument): AShareInstrument {
 function mean(a: number[]): number {
   if (!a.length) return 0;
   return a.reduce((x, y) => x + y, 0) / a.length;
-}
-
-function stdSample(a: number[]): number {
-  const n = a.length;
-  if (n < 2) return 0;
-  const m = mean(a);
-  const v = a.reduce((s, x) => s + (x - m) ** 2, 0) / (n - 1);
-  return Math.sqrt(v);
 }
 
 function normDate(d: unknown): string {
@@ -195,14 +188,12 @@ export async function loadRealUniverse(): Promise<AShareInstrument[]> {
       );
     }
 
-    // 年化波动率 = 日收益率样本标准差 × √250
-    // 仅取最近 120 个交易日收益（与回测 buildSnapshot 的 120 日窗口口径一致）；
-    // 若用全样本（可能十年），定仓会严重偏离近期波动状态。
-    const retStart = Math.max(1, n - 121);
-    const rets: number[] = [];
-    for (let i = retStart; i < n; i++) rets.push((closes[i] - closes[i - 1]) / closes[i - 1]);
+    // 年化波动率 = 120 日对数收益率总体标准差 × √250，下限 5%（与回测 buildSnapshot 统一口径）
+    const realizedVol = computeRealizedAnnualVol(closes, REALIZED_VOL_WINDOW);
     const annualizedVol =
-      Number((stdSample(rets) * Math.sqrt(250)).toFixed(4)) || tpl.annualizedVol;
+      realizedVol > 0
+        ? Number(Math.max(VOL_MIN_FLOOR, realizedVol).toFixed(4))
+        : tpl.annualizedVol;
 
     // ATR(20)：真实波幅 = max(H-L, |H-昨收|, |L-昨收|)，20 日均值
     const tr: number[] = [0];
