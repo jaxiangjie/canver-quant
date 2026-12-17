@@ -62,6 +62,12 @@ export interface AShareInstrument {
   dividendYield?: number;       // 股息率 (%)
   peTTM?: number;               // 滚动市盈率 (PE-TTM)
   pb?: number;                  // 市净率 (PB)
+  /**
+   * ETF 折溢价率 (%)：正=溢价、负=折价；null = 无数据（绝不当作 0%）。
+   * 自动来源：腾讯快照 IOPV 槽位（price/iopv - 1）；快照缺失时为 null，
+   * 由消费方（QDII 禁买闸门）显式处理 + 允许模拟仓手动覆盖。
+   */
+  premiumDiscountRate?: number | null;
   pePercentile?: number;        // PE历史百分位 (0 - 100%)
   pbPercentile?: number;        // PB历史百分位 (0 - 100%)
   valuationSource?: 'direct' | 'index_mapped'; // 估值来源：direct=自身PE/PB(东财互验)；index_mapped=映射指数PE(腾讯单通道)
@@ -160,7 +166,7 @@ export interface CarverSettings {
   targetAnnualVol: number;       // 目标年化波动率，默认 0.12 (12%)
   bufferThreshold: number;       // 调仓死区缓冲比例，默认 0.12 (12%)
   maxInstrumentRiskCap: number;  // 单标的风险敞口上限，默认 0.25 (25%)
-  maxLeverage: number;           // 最大允许杠杆率上限，默认 0.20 (20% 杠杆，即组合总市值最多 120% / 1.20x)
+  maxLeverage: number;           // 最大允许杠杆率上限，默认 0（面向无杠杆账户；需杠杆时由用户手动开启）
   maxInstrumentPositionCap: number; // 单标的最高资金占比上限，默认 0.25 (25%)
   maxBondCap?: number;           // 债券资产总额/单标的上限，默认 0.20 (20%，防止超低波债券过度占用资金拖累年化)
   hysteresisBuffer?: boolean;    // 是否启用缓冲带回差调仓 (Hysteresis Buffer)：触发后调至边界而非靶心，避免边缘来回摩擦
@@ -173,9 +179,13 @@ export interface CarverSettings {
   useQualityGate?: boolean;      // 基本面质量守门人 (Piotroski/Quality Gate)：排除高危价值陷阱标的，禁止对亏损/业绩暴跌标的逆势加仓
   useTrendGate?: boolean;        // 动量趋势守门人 (Asness/Trend Gate)：右侧确认原则，要求站上年线或动量非负才激活低估加仓
   enforceTargetVol?: boolean;     // 目标波动是否作为基准敞口（中性=1.0x 满仓）而非上限；默认 true，让目标波动率真正生效
-  stockCommissionRate: number;   // 股票交易佣金率，默认 0.00025 (万2.5)
-  etfCommissionRate: number;     // ETF交易佣金率，默认 0.0001 (万1)
-  stockStampDuty: number;        // 股票卖出印花税，默认 0.0005 (千0.5)
+  stockCommissionRate: number;   // 股票交易佣金率，默认 0.0000691（约万0.691；若券商另收万0.1过户费则改为 0.0000791）
+  etfCommissionRate: number;     // ETF交易佣金率，默认 0.00005（万0.5）
+  /** 股票单笔最低佣金（元），默认 5 */
+  minCommissionStock: number;
+  /** ETF 单笔最低佣金（元），默认 0.30 */
+  minCommissionEtf: number;
+  stockStampDuty: number;        // 股票卖出印花税，默认 0.0005（千0.5）；ETF 免征
   slippageBps: number;           // 滑点基点，默认 5 bps
 }
 
@@ -192,6 +202,13 @@ export interface InstrumentBundle {
   name: string;
   description?: string;
   items: BundleItem[];
+  /**
+   * 组合级设置覆盖（2026-12-17）：导入主页面时由 App 显式应用到全局 settings。
+   * 例如观察仓组合显式绑定 maxLeverage=0（无杠杆），不依赖全局默认 0.20。
+   */
+  settingsOverrides?: Partial<CarverSettings>;
+  /** 是否锁定无杠杆（maxLeverage=0）——UI 徽标/信号日志用 */
+  leverageLocked?: boolean;
 }
 
 export interface PositionCalculation {
@@ -358,5 +375,55 @@ export interface CustomPortfolio {
   isOfficial?: boolean;       // 是否为官方锁定的基准组合 (不可彻底删除，只可复制为自选副本)
   items: CustomPortfolioItem[];
   updatedAt: string;
+  /** 模拟观察仓（paper trading）状态；缺省 = 纯静态组合模板 */
+  paper?: PaperTradingState;
+}
+
+/**
+ * 模拟观察仓状态（2026-12-17）。
+ * 语义约定：items[].amount = 当前持仓市值（初始 0），items[].riskBudgetWeight = 目标风险预算权重（1/7）；
+ * 现金与股数状态存于本结构 —— 初始 100% 现金（initialCash = cash = 1,000,000）、holdings 空 = 0 持仓。
+ */
+export interface PaperTradingState {
+  enabled: boolean;
+  initialCash: number;                 // 初始现金（元）
+  cash: number;                        // 当前现金（元）；初始 = initialCash
+  holdings: Record<string, number>;    // 当前持仓股数（裸码 -> 股数）；空对象 = 0 持仓
+  /** 组合显式锁定的杠杆上限（0 = 纯多头无杠杆；不依赖全局默认 0.20） */
+  maxLeverage: number;
+  asOf: string;                        // 状态基准日 YYYY-MM-DD
+  note?: string;
+  /** QDII 折溢价率手动录入覆盖（裸码 -> %，正=溢价）；优先于自动快照值，清除即回退自动 */
+  qdiiPremiumOverrides?: Record<string, number>;
+  /**
+   * 实盘参考总资金（元，可选）：用于动态计算「参考股数列」缩放系数
+   * scaleFactor = realTotalCapital / initialCash。留空则不展示参考列（不再硬编码 0.211586）。
+   */
+  realTotalCapital?: number | null;
+  /** 模拟成交历史（按时间追加；展示最近 5 条） */
+  history?: PaperHistoryEntry[];
+}
+
+/** 模拟仓成交明细（一笔成交） */
+export interface PaperTradeFill {
+  code: string;
+  name?: string;
+  action: 'BUY' | 'SELL';
+  shares: number;
+  price: number;
+  /** 成交额 = shares × price */
+  amount: number;
+  /** 实际费用（佣金含单笔最低佣金 + 股票卖出印花税；ETF 免印花税） */
+  fee: number;
+}
+
+/** 模拟仓一次「确认成交」的历史记录 */
+export interface PaperHistoryEntry {
+  date: string;                        // 成交日期 YYYY-MM-DD
+  trades: PaperTradeFill[];            // 本次成交明细
+  totalFee: number;                    // 本次费用合计（元）
+  cashAfter: number;                   // 成交后现金（元）
+  navAfter: number;                    // 成交后净值 = 现金 + 持仓市值（按成交价计）
+  note?: string;
 }
 

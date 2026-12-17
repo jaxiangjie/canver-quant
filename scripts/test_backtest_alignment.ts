@@ -2,7 +2,7 @@
  * 回归单测：官方 backtestEngine 迁入审计 v2 三项修正后的口径对齐（2026-12-16）
  *  1) hfq 价格尺度归一（内存）：把行情整体放大 93.5×（模拟福耀 hfq 尺度）+ currentPrice=市价参考，
  *     与市价尺度原始行情的回测结果应一致；且 priceScaledCodes 记录被归一化的腿；
- *  2) 默认 executionMode = nextOpen、minCommission = 5；
+ *  2) 默认 executionMode = nextOpen、minCommissionStock = 5、minCommissionEtf = 0.30；
  *  3) 对照：关掉归一化时 100 股整手颗粒度会扭曲结果（说明归一确有必要）。
  *
  * 用法: npx tsx scripts/test_backtest_alignment.ts
@@ -89,7 +89,7 @@ function main() {
   console.log('净值最大偏差（market vs hfq归一）=', diffNorm.toFixed(6), '（market vs hfq未归一）=', diffRaw.toFixed(4));
 
   const assertions: [string, boolean][] = [
-    ['默认执行口径 nextOpen、minCommission=5', mm.executionMode === 'nextOpen' && mm.minCommission === 5],
+    ['默认执行口径 nextOpen、minCommissionStock=5、minCommissionEtf=0.30', mm.executionMode === 'nextOpen' && mm.minCommissionStock === 5 && mm.minCommissionEtf === 0.3],
     ['hfq 输入被识别并归一（priceScaledCodes 含两腿）', hm.priceScaledCodes.length === 2],
     ['市价输入不做多余归一（priceScaledCodes 为空）', mm.priceScaledCodes.length === 0],
     ['归一后 hfq 与市价尺度回测净值一致（偏差 < 1e-4）', diffNorm < 1e-4],

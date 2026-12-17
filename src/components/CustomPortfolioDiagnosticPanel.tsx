@@ -5,7 +5,9 @@ import {
   CustomPortfolioItem,
   CarverSettings,
   InstrumentBundle,
+  PaperTradingState,
 } from '../types/ashare';
+import { PaperTradingPanel } from './PaperTradingPanel';
 import { AShareDataService } from '../services/apiClient';
 import {
   loadAllPortfolios,
@@ -278,6 +280,31 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
 
   const statsA = useMemo(() => computePortfolioMetrics(portfolioA), [portfolioA]);
   const statsB = useMemo(() => computePortfolioMetrics(portfolioB), [portfolioB]);
+
+  // 模拟观察仓状态更新（手动录入 QDII 折溢价率、持仓/现金等）→ 走既有组合库持久化链路
+  // （saveAllPortfolios 防抖保存 localStorage + POST data/portfolios/custom_portfolios.json）
+  const handleUpdatePaper = (portfolioId: string, patch: Partial<PaperTradingState>) => {
+    setPortfolios((prev) =>
+      prev.map((p) =>
+        p.id === portfolioId
+          ? {
+              ...p,
+              paper: {
+                enabled: true,
+                initialCash: p.paper?.initialCash ?? p.totalCapital,
+                cash: p.paper?.cash ?? p.totalCapital,
+                holdings: p.paper?.holdings ?? {},
+                maxLeverage: p.paper?.maxLeverage ?? 0,
+                asOf: p.paper?.asOf ?? new Date().toISOString().slice(0, 10),
+                ...(p.paper ?? {}),
+                ...patch,
+              },
+              updatedAt: new Date().toISOString(),
+            }
+          : p,
+      ),
+    );
+  };
 
   // 新建自选组合
   const handleCreateNewPortfolio = () => {
@@ -1181,6 +1208,14 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
                 <span className="text-[10px] px-2 py-0.5 rounded bg-rose-950/80 text-rose-300 border border-rose-800/80 font-mono">
                   槽位 A
                 </span>
+                {portfolioA.paper?.maxLeverage === 0 && (
+                  <span
+                    className="text-[10px] px-2 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-800/80 font-mono"
+                    title="该组合已显式锁定 maxLeverage=0（纯多头无杠杆）"
+                  >
+                    🔒 无杠杆锁定
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">{portfolioA.description}</div>
             </div>
@@ -1297,6 +1332,14 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
                 <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-800/80 font-mono">
                   槽位 B
                 </span>
+                {portfolioB.paper?.maxLeverage === 0 && (
+                  <span
+                    className="text-[10px] px-2 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-800/80 font-mono"
+                    title="该组合已显式锁定 maxLeverage=0（纯多头无杠杆）"
+                  >
+                    🔒 无杠杆锁定
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">{portfolioB.description}</div>
             </div>
@@ -1396,6 +1439,14 @@ export const CustomPortfolioDiagnosticPanel: React.FC<Props> = ({ universe, sett
           </div>
         </div>
       </div>
+
+      {/* 模拟观察仓（paper trading）面板：仅对启用 paper 的组合显示 */}
+      {portfolioA?.paper?.enabled && (
+        <PaperTradingPanel portfolio={portfolioA} universe={universe} onUpdatePaper={handleUpdatePaper} />
+      )}
+      {portfolioB?.id !== portfolioA?.id && portfolioB?.paper?.enabled && (
+        <PaperTradingPanel portfolio={portfolioB} universe={universe} onUpdatePaper={handleUpdatePaper} />
+      )}
 
       {/* A -> B 迁移再平衡动作清单 (Rebalance Delta Plan) */}
       <div className="p-5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col gap-4">

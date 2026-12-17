@@ -38,7 +38,7 @@ export const DEFAULT_CARVER_SETTINGS: CarverSettings = {
   targetAnnualVol: 0.18,         // 18% 目标年化波动率（匹配 poorlab 11 腿池 σ_T≈18–22% 画像；受 20% 杠杆帽约束）
   bufferThreshold: 0.12,         // 12% 缓冲带死区
   maxInstrumentRiskCap: 0.25,    // 单标的风险权重上限 25%
-  maxLeverage: 0.20,             // 最多 20% 杠杆 (即组合总市值最多 120% / 1.20x，杜绝 170%+ 杠杆)
+  maxLeverage: 0,                // 默认 0：面向无杠杆账户（纯多头，总仓位上限 100%）；需杠杆时由用户手动开启
   maxInstrumentPositionCap: 0.25, // 单标的最高持仓金额占比上限 25% (25万元)
   maxBondCap: 0.20,              // 债券类资产上限 20% (防止低波国债过度占用资金拖累整体收益)
   hysteresisBuffer: true,        // 启用卡弗缓冲带回差调仓 (只调至缓冲边界，避免边缘来回振荡摩擦)
@@ -49,11 +49,25 @@ export const DEFAULT_CARVER_SETTINGS: CarverSettings = {
   maxIDM: 1.80,                  // IDM 放大倍数上限 1.80
   useERPTilt: false,             // A股 ERP 逆向战术偏置：闸门④回测(2008-2026,216次再平衡)增量噪声级(Sharpe+0.00)，默认关；重验见 scripts/gate4_compare.ts
   enforceTargetVol: true,        // 目标波动即基准敞口：中性=1.0x 满仓，让目标波动率真正生效（非上限）
-  stockCommissionRate: 0.00025,  // 万2.5
-  etfCommissionRate: 0.0001,     // 万1
-  stockStampDuty: 0.0005,        // 股票卖出千分之0.5
-  slippageBps: 5,                // 5个基点滑点
+  stockCommissionRate: 0.0000691, // 股票佣金 万0.691（若券商另收万0.1过户费则改为 0.0000791）
+  etfCommissionRate: 0.00005,     // ETF 佣金 万0.5
+  minCommissionStock: 5,          // 股票单笔最低佣金 5 元
+  minCommissionEtf: 0.30,         // ETF 单笔最低佣金 0.30 元
+  stockStampDuty: 0.0005,         // 股票卖出印花税 千0.5（ETF 免征）
+  slippageBps: 5,                 // 5个基点滑点
 };
+
+/** 单笔佣金（含分品种最低佣金）：ETF 用 etfCommissionRate/minCommissionEtf，股票用 stockCommissionRate/minCommissionStock */
+export function computeCommission(
+  turnover: number,
+  isETF: boolean,
+  settings: Pick<CarverSettings, 'etfCommissionRate' | 'stockCommissionRate' | 'minCommissionEtf' | 'minCommissionStock'>,
+): number {
+  const t = Math.max(0, Number(turnover) || 0);
+  const rate = isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
+  const minC = isETF ? settings.minCommissionEtf : settings.minCommissionStock;
+  return Math.max(t * (Number(rate) || 0), Number(minC) || 0);
+}
 
 /**
  * 缓冲带决策（死区 + 回差调仓 + 最低调仓门槛）。
@@ -247,10 +261,10 @@ export function calculateInstrumentPosition(
 
   // 7. Transaction Cost Estimation (Commission, Stamp Duty, Slippage)
   const turnoverCapital = recommendedShares * currentPrice;
-  const commissionRate = instrument.isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
+  const commission = computeCommission(turnoverCapital, !!instrument.isETF, settings);
   const stampDutyRate = (!instrument.stampDutyExempt && action === 'SELL') ? settings.stockStampDuty : 0;
   const slippageRate = (settings.slippageBps / 10000);
-  const estimatedFee = turnoverCapital * (commissionRate + stampDutyRate + slippageRate);
+  const estimatedFee = commission + turnoverCapital * (stampDutyRate + slippageRate);
 
   return {
     instrument,
@@ -295,7 +309,7 @@ export function calculatePortfolio(
 } {
   const safeUniverse = Array.isArray(universe) ? universe.filter(Boolean) : [];
   const totalCap = settings?.totalCapital || 1000000;
-  const maxLeverage = typeof settings?.maxLeverage === 'number' ? settings.maxLeverage : 0.20; // 默认最多 20% 杠杆
+  const maxLeverage = typeof settings?.maxLeverage === 'number' ? settings.maxLeverage : 0; // 默认 0：无杠杆账户
   const maxAllowedPortfolioCapital = totalCap * (1 + maxLeverage); // 120% 总市值上限 (120万)
 
   // 0. Compute Carver IDM (Instrument Diversification Multiplier)
@@ -378,10 +392,10 @@ export function calculatePortfolio(
     );
 
     const turnoverCapital = recommendedShares * currentPrice;
-    const commissionRate = inst.isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
+    const commission = computeCommission(turnoverCapital, !!inst.isETF, settings);
     const stampDutyRate = (!inst.stampDutyExempt && action === 'SELL') ? settings.stockStampDuty : 0;
     const slippageRate = (settings.slippageBps / 10000);
-    const estimatedFee = turnoverCapital * (commissionRate + stampDutyRate + slippageRate);
+    const estimatedFee = commission + turnoverCapital * (stampDutyRate + slippageRate);
 
     return {
       ...p,
@@ -408,11 +422,11 @@ export function calculatePortfolio(
   let cashFeasibilityAdjusted = false;
   {
     const priceOf = (p: PositionCalculation) => Math.max(0.001, p.instrument.currentPrice || 1.0);
-    const feeRateOf = (p: PositionCalculation, delta: number) => {
+    const feeOf = (p: PositionCalculation, turnover: number, isSell: boolean) => {
       const inst = p.instrument;
-      const comm = inst.isETF ? settings.etfCommissionRate : settings.stockCommissionRate;
-      const stamp = (!inst.stampDutyExempt && delta < 0) ? settings.stockStampDuty : 0;
-      return comm + stamp + (settings.slippageBps || 0) / 10000;
+      const comm = computeCommission(turnover, !!inst.isETF, settings);
+      const stamp = (!inst.stampDutyExempt && isSell) ? settings.stockStampDuty : 0;
+      return comm + turnover * (stamp + (settings.slippageBps || 0) / 10000);
     };
     const investedBefore = positions.reduce((a, p) => a + (p.currentShares || 0) * priceOf(p), 0);
     let sellProceeds = 0;
@@ -426,7 +440,7 @@ export function calculatePortfolio(
       if (delta === 0) continue;
       const price = priceOf(p);
       const turnover = Math.abs(delta) * price;
-      estFees += turnover * feeRateOf(p, delta);
+      estFees += feeOf(p, turnover, delta < 0);
       if (delta < 0) sellProceeds += turnover;
       else {
         buyAmount += turnover;
@@ -455,7 +469,7 @@ export function calculatePortfolio(
         p.action = bd.action;
         p.recommendedShares = bd.recommendedShares;
         const turn = bd.recommendedShares * price;
-        p.estimatedFee = Number((turn * feeRateOf(p, bd.action === 'SELL' ? -1 : 1)).toFixed(1));
+        p.estimatedFee = Number(feeOf(p, turn, bd.action === 'SELL').toFixed(1));
       }
     }
   }

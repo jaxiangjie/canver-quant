@@ -40,7 +40,7 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
     targetEquityValue: 1000000,
     targetLeverageRatio: 100,
     targetLeveragePct: 0,
-    maxLeverageLimitPct: 20,
+    maxLeverageLimitPct: 0,
     isLeverageConstrained: false,
     rawTargetLeverageRatio: 100,
     portfolioAnnualVol: 12.0,
@@ -635,7 +635,7 @@ export const BacktestSandbox: React.FC<BacktestSandboxProps> = ({
                   真实回测绩效 ({metrics.startDate} ~ {metrics.endDate} · {metrics.rebalanceCount} 次再平衡)
                 </h3>
                 <span className="text-[11px] text-slate-500 font-mono">
-                  ADV上限 {(metrics.advCapRatio * 100).toFixed(0)}% · 压力场景 {metrics.stressLevel === 'LIQUIDITY_CRUNCH' ? '流动性枯竭' : metrics.stressLevel === 'EXTREME_STRESS' ? '极端恐慌' : '常态'} · 成交 {metrics.executionMode === 'nextOpen' ? '次日开盘' : '当日收盘(旧口径)'} · 最低佣金 {metrics.minCommission}元
+                  ADV上限 {(metrics.advCapRatio * 100).toFixed(0)}% · 压力场景 {metrics.stressLevel === 'LIQUIDITY_CRUNCH' ? '流动性枯竭' : metrics.stressLevel === 'EXTREME_STRESS' ? '极端恐慌' : '常态'} · 成交 {metrics.executionMode === 'nextOpen' ? '次日开盘' : '当日收盘(旧口径)'} · 最低佣金 股票 {metrics.minCommissionStock}元 / ETF {metrics.minCommissionEtf}元
                   {metrics.suspendedSkips > 0 ? ` · 停牌冻结 ${metrics.suspendedSkips}次` : ''}
                   {metrics.cashGateCount > 0 ? ` · 现金闸门 ${metrics.cashGateCount}次` : ''}
                 </span>

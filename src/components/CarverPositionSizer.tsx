@@ -50,7 +50,7 @@ export const CarverPositionSizer: React.FC<CarverPositionSizerProps> = ({
   const targetLeveragePct = Math.max(0, Number((targetGrossRatio - 100).toFixed(1)));
   const currentGrossRatio = Number(((currentCapitalSum / totalCap) * 100).toFixed(1));
   const currentLeveragePct = Math.max(0, Number((currentGrossRatio - 100).toFixed(1)));
-  const maxLeverageLimitPct = Number(((settings.maxLeverage ?? 0.20) * 100).toFixed(0));
+  const maxLeverageLimitPct = Number(((settings.maxLeverage ?? 0) * 100).toFixed(0));
   const totalBudgetWeight = (positions || []).reduce((acc, p) => acc + (p?.instrument?.riskBudgetWeight || 0), 0);
 
   // IDM 显示值优先用引擎实际生效值（同源，避免「卡片 1.00 vs 引擎 1.80」自相矛盾）；
@@ -103,7 +103,7 @@ export const CarverPositionSizer: React.FC<CarverPositionSizerProps> = ({
             <button
               onClick={() => onUpdateSettings({ ...settings, targetAnnualVol: 0.20, bufferThreshold: 0.12, maxLeverage: 0.20, maxBondCap: 0.20 })}
               className={`px-2.5 py-1 rounded border transition-colors font-medium flex items-center gap-1 shadow-sm ${
-                settings.targetAnnualVol === 0.20 && (settings.maxLeverage ?? 0.20) === 0.20
+                settings.targetAnnualVol === 0.20 && (settings.maxLeverage ?? 0) === 0.20
                   ? 'bg-cyan-950 text-cyan-200 border-cyan-500 font-bold' 
                   : 'bg-cyan-950/60 hover:bg-cyan-900 text-cyan-300 border-cyan-700/80'
               }`}
@@ -245,7 +245,7 @@ export const CarverPositionSizer: React.FC<CarverPositionSizerProps> = ({
               min="0.00"
               max="0.25"
               step="0.01"
-              value={settings.maxLeverage ?? 0.20}
+              value={settings.maxLeverage ?? 0}
               onChange={(e) => onUpdateSettings({ ...settings, maxLeverage: Number(e.target.value) })}
               className="w-full accent-emerald-500 bg-slate-800 h-1.5 rounded cursor-pointer"
             />

@@ -73,6 +73,13 @@ export interface RawTencentQuote {
   turnoverWan: number;// 万元
   peTTM?: number;
   pb?: number;
+  /** ETF 参考净值 IOPV（腾讯快照第 78 槽，实测 510300/518880/159915 均≈市价；个股无意义） */
+  iopv?: number;
+  /**
+   * ETF 折溢价率 (%) = (市价 / IOPV - 1) × 100，正=溢价、负=折价。
+   * 行情源无有效 IOPV 时为 null —— 绝不当作 0%（QDII 禁买闸门依赖此语义）。
+   */
+  premiumDiscountRate?: number | null;
 }
 
 /**
@@ -116,6 +123,17 @@ export async function fetchBatchTencentQuotes(symbols: string[]): Promise<Map<st
       const amountYuan = amtPart ? parseFloat(amtPart) : turnoverWan * 10000;
       const peTTM = parseFloat(parts[39]) > 0 ? parseFloat(parts[39]) : undefined;
       const pb = parseFloat(parts[46]) > 0 ? parseFloat(parts[46]) : undefined;
+      // 折溢价率自动解析（2026-12-17）：腾讯 ETF 快照第 78 槽为 IOPV（实测 510300=4.0716 vs 市价 4.071、
+      // 513110=1.9741 vs 市价 2.288 → 溢价 15.9% 与第 77 槽一致）。无有效 IOPV（≤0 或非有限值）
+      // 时显式置 null，绝不默认 0%。
+      const iopvRaw = parseFloat(parts[78]);
+      const iopv = Number.isFinite(iopvRaw) && iopvRaw > 0 ? iopvRaw : undefined;
+      let premiumDiscountRate: number | null = null;
+      if (iopv !== undefined && currentPrice > 0) {
+        const pct = (currentPrice / iopv - 1) * 100;
+        // 合理性护栏：|折溢价| < 100% 才算有效；异常值按缺失处理（不伪造）
+        if (Number.isFinite(pct) && Math.abs(pct) < 100) premiumDiscountRate = Number(pct.toFixed(2));
+      }
 
       result.set(secid, {
         symbol: secid,
@@ -132,6 +150,8 @@ export async function fetchBatchTencentQuotes(symbols: string[]): Promise<Map<st
         turnoverWan,
         peTTM,
         pb,
+        iopv,
+        premiumDiscountRate,
       });
     }
   } catch (err) {
@@ -293,6 +313,14 @@ export async function syncSingleInstrument(
   const safeHfqATR = hfqATR > 0 ? hfqATR : (livePrice > 0 ? livePrice : 1) * 0.02;
   const displayATR =
     atrScale !== 1 ? Number((safeHfqATR * atrScale).toFixed(4)) : Number(safeHfqATR.toFixed(4));
+  // ETF 折溢价率（2026-12-17）：来自快照 IOPV（见 fetchBatchTencentQuotes）。
+  // 快照缺失或 IOPV 无效 → 显式 null（= N/A），绝不静默当成 0%；非 ETF 保持 undefined。
+  const premiumDiscountRate: number | null | undefined = inst.isETF
+    ? quoteSnapshot && typeof quoteSnapshot.premiumDiscountRate === 'number'
+      ? quoteSnapshot.premiumDiscountRate
+      : null
+    : inst.premiumDiscountRate;
+
   const updatedInstrument: AShareInstrument = {
     ...inst,
     currentPrice: livePrice > 0 ? livePrice : inst.currentPrice,
@@ -304,6 +332,7 @@ export async function syncSingleInstrument(
     dailyATR: displayATR,
     peTTM,
     pb,
+    premiumDiscountRate,
     valuationSource,
     syntheticBars: false,
   };

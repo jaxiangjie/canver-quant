@@ -108,6 +108,13 @@ export function hydrateInstrument(raw: any): AShareInstrument {
     // 无真实估值就留空/置 0（2026-12-17）：不再编造 14.5/22.0 PE、1.45 PB 默认值
     peTTM: numOrUndef(raw?.peTTM) ?? 0,
     pb: numOrUndef(raw?.pb) ?? 0,
+    // ETF 折溢价率（2026-12-17）：透传自动快照值；缺失/null 保持 null（消费方必须显式当 N/A，不得当 0）
+    premiumDiscountRate:
+      typeof raw?.premiumDiscountRate === 'number' && Number.isFinite(raw.premiumDiscountRate)
+        ? raw.premiumDiscountRate
+        : raw?.premiumDiscountRate === null
+          ? null
+          : undefined,
     // 无真实估值分位就保持 undefined（2026-12-17）：不再用 35/50、30/50 默认分位冒充历史分位
     pePercentile: numOrUndef(raw?.pePercentile),
     pbPercentile: numOrUndef(raw?.pbPercentile),

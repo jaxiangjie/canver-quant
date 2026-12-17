@@ -1,5 +1,5 @@
 {
-  "savedAt": "2026-12-16T16:30:32.000Z",
+  "savedAt": "2026-12-16T23:33:59.000Z",
   "portfolios": [
     {
       "id": "user_optimized_carver",
@@ -81,72 +81,87 @@
       ]
     },
     {
-      "id": "etf7_leg_maiphi_20261216",
-      "name": "实验A · 7腿ETF（豆粕159985）",
-      "description": "7 腿全 ETF 候选池等权 1/7（审计 baseline）：十年国债 511260 / 红利低波 512890 / 创业板 159915 / 纳指 513100 / 恒生科技 513130 / 黄金 518880 / 豆粕 159985。窗口A 2022-06-15→2026-12-16 满252根起点回测：年化 9.86%（v2 口径，官方生产口径 10.00%）、波动 10.1%、夏普 0.76、最大回撤 -10.7%；仅供后续观察跟进，未改动 DEFAULT_BUNDLES 与策略参数。",
+      "id": "etf7_beanmeal",
+      "name": "7腿ETF-豆粕（观察）",
+      "description": "7 腿全 ETF 候选池等权 1/7（模拟观察仓）：十年国债 511260 / 红利低波 512890 / 创业板 159915 / 纳指100 513110 / 恒生科技 513130 / 黄金 518880 / 豆粕 159985。初始状态 100% 现金 1,000,000 元、0 持仓：items[].amount = 当前持仓市值（初始 0），riskBudgetWeight = 目标等风险预算 1/7；显式锁定 maxLeverage=0（纯多头无杠杆），沿用系统原生参数（月度再平衡、targetAnnualVol 18%、单腿上限 25%、债券上限 20%、maxIDM 1.80、缓冲带 12%）。仅观察跟进，不改 DEFAULT_BUNDLES 与原 12 腿个股池。",
       "totalCapital": 1000000,
       "isOfficial": false,
-      "updatedAt": "2026-12-16T16:30:32.000Z",
+      "updatedAt": "2026-12-16T23:33:59.000Z",
+      "paper": {
+        "enabled": true,
+        "initialCash": 1000000,
+        "cash": 1000000,
+        "holdings": {},
+        "maxLeverage": 0,
+        "asOf": "2026-12-16",
+        "note": "模拟观察仓初始态：100% 现金（1,000,000 元）、0 持仓；maxLeverage=0 显式锁定无杠杆；QDII 折溢价率自动取腾讯快照 IOPV，缺失时在此手动录入（qdiiPremiumOverrides，正=溢价 %）。",
+        "qdiiPremiumOverrides": {},
+        "realTotalCapital": 211586,
+        "history": []
+      },
       "items": [
         {
           "id": "etf7_1",
           "code": "511260.SH",
           "name": "十年国债ETF",
           "category": "bond_etf",
-          "amount": 142857.14,
-          "annualizedVol": 0.0129,
-          "notes": "7腿等权1/7 · 债券压舱石"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 债券压舱石（初始 0 持仓；maxBondCap 20% 限仓）"
         },
         {
           "id": "etf7_2",
           "code": "512890.SH",
           "name": "红利低波ETF",
           "category": "sector_etf",
-          "amount": 142857.14,
-          "annualizedVol": 0.1406,
-          "notes": "7腿等权1/7 · 高股息低波"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 高股息低波（初始 0 持仓）"
         },
         {
           "id": "etf7_3",
           "code": "159915.SZ",
           "name": "创业板ETF易方达",
           "category": "broad_etf",
-          "amount": 142857.14,
-          "notes": "7腿等权1/7 · 成长宽基（当前仅审计缓存，未入 parquet/catalog）"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 成长宽基（初始 0 持仓）"
         },
         {
           "id": "etf7_4",
-          "code": "513100.SH",
-          "name": "纳指ETF (QDII)",
+          "code": "513110.SH",
+          "name": "纳指ETF华泰柏瑞",
           "category": "qdii_etf",
-          "amount": 142857.14,
-          "annualizedVol": 0.238,
-          "notes": "7腿等权1/7 · 美股科技 QDII"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 纳指100 QDII（初始 0 持仓；溢价>5% 禁买）"
         },
         {
           "id": "etf7_5",
           "code": "513130.SH",
           "name": "恒生科技ETF华泰柏瑞",
           "category": "qdii_etf",
-          "amount": 142857.14,
-          "notes": "7腿等权1/7 · 港股科技（当前仅审计缓存，未入 parquet/catalog）"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 港股科技 QDII（初始 0 持仓；溢价>5% 禁买）"
         },
         {
           "id": "etf7_6",
           "code": "518880.SH",
           "name": "黄金ETF",
           "category": "commodity_etf",
-          "amount": 142857.14,
-          "annualizedVol": 0.2261,
-          "notes": "7腿等权1/7 · 黄金避险"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 黄金避险（初始 0 持仓）"
         },
         {
           "id": "etf7_7",
           "code": "159985.SZ",
           "name": "豆粕ETF华夏",
           "category": "commodity_etf",
-          "amount": 142857.14,
-          "notes": "7腿等权1/7 · 农产品商品（当前仅审计缓存，未入 parquet/catalog）"
+          "amount": 0,
+          "riskBudgetWeight": 0.14285714285714285,
+          "notes": "1/7 等风险预算 · 农产品商品（初始 0 持仓）"
         }
       ]
     }

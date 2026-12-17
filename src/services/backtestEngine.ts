@@ -1,5 +1,5 @@
 import { AShareInstrument, AShareBar, BacktestDataPoint, CarverSettings } from '../types/ashare';
-import { calculatePortfolio } from './carverEngine';
+import { calculatePortfolio, computeCommission } from './carverEngine';
 import { loadValuationSeries, getAsOfValuation, ETF_INDEX_MAP } from './valuationStore';
 
 type StressLevel = 'NORMAL' | 'EXTREME_STRESS' | 'LIQUIDITY_CRUNCH';
@@ -19,8 +19,10 @@ export interface BacktestMetrics {
   benchmarkAvailable: boolean;
   /** 成交价口径（2026-12-16 迁入审计 v2）：nextOpen = 信号日收盘定价、次日开盘成交（默认）；close = 旧口径当日收盘 */
   executionMode: 'nextOpen' | 'close';
-  /** 单笔最低佣金（元） */
-  minCommission: number;
+  /** 股票单笔最低佣金（元） */
+  minCommissionStock: number;
+  /** ETF 单笔最低佣金（元） */
+  minCommissionEtf: number;
   /** 停牌跳过调仓次数（腿在成交日无 bar → 冻结持仓直到复牌） */
   suspendedSkips: number;
   /** 停牌冻结腿复牌后按冻结目标恢复成交的次数 */
@@ -70,8 +72,10 @@ export interface RunBacktestOptions {
    *  - 'close'：旧口径——信号日收盘价直接成交（仅用于对照/兼容，不推荐）。
    */
   executionPrice?: 'nextOpen' | 'close';
-  /** 单笔最低佣金（元），默认 5；若券商免五传 0。 */
-  minCommission?: number;
+  /** 股票单笔最低佣金（元），默认取 settings.minCommissionStock（缺省 5） */
+  minCommissionStock?: number;
+  /** ETF 单笔最低佣金（元），默认取 settings.minCommissionEtf（缺省 0.30） */
+  minCommissionEtf?: number;
   /**
    * hfq 价格尺度归一（2026-12-16 从审计 v2 迁入，默认开启）：
    * parquet bars 是后复权价（福耀 5278 vs 市价 56.7），若直接在 hfq 价上套「100 股整手」，
@@ -268,16 +272,16 @@ interface TradeCostEnv {
   settings: CarverSettings;
   stressLevel: StressLevel;
   advCapRatio: number;
-  minCommission: number;
+  /** 本期费率政策（品种费率 + 分品种单笔最低佣金） */
+  commissionPolicy: Pick<CarverSettings, 'etfCommissionRate' | 'stockCommissionRate' | 'minCommissionEtf' | 'minCommissionStock'>;
   protectedCost: boolean;
   advOf: (code: string) => number;
   onExecuted?: (code: string, turnover: number) => void;
 }
 
-/** 单笔成交成本（2026-12-16 迁移 v2 口径）：佣金（含单笔最低 minCommission）+ 股票卖出印花税 + 平方根冲击成本 */
+/** 单笔成交成本：佣金（含分品种最低佣金：ETF/股票各自下限）+ 股票卖出印花税 + 平方根冲击成本 */
 function tradeCost(inst: AShareInstrument, turnover: number, side: 'BUY' | 'SELL', env: TradeCostEnv): number {
-  const commRate = inst.isETF ? env.settings.etfCommissionRate : env.settings.stockCommissionRate;
-  const commission = Math.max(turnover * commRate, env.minCommission);
+  const commission = computeCommission(turnover, !!inst.isETF, env.commissionPolicy);
   const stamp = side === 'SELL' && !inst.stampDutyExempt ? turnover * env.settings.stockStampDuty : 0;
   const adv = env.advOf(inst.code) || 0;
   const participation = adv > 0 ? turnover / adv : 1;
@@ -406,10 +410,17 @@ export function runRealBacktest(
   const stressLevel: StressLevel = options.stressLevel ?? 'EXTREME_STRESS';
   const minHist = options.minHistoryBars ?? 252;
   const executionMode: 'nextOpen' | 'close' = options.executionPrice === 'close' ? 'close' : 'nextOpen';
-  const minCommission =
-    typeof options.minCommission === 'number' && Number.isFinite(options.minCommission) && options.minCommission >= 0
-      ? options.minCommission
+  const validFee = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const minCommissionStock = validFee(options.minCommissionStock)
+    ? options.minCommissionStock
+    : validFee(settings?.minCommissionStock)
+      ? settings.minCommissionStock
       : 5;
+  const minCommissionEtf = validFee(options.minCommissionEtf)
+    ? options.minCommissionEtf
+    : validFee(settings?.minCommissionEtf)
+      ? settings.minCommissionEtf
+      : 0.30;
   const normalizePrice = options.normalizePriceScale !== false;
 
   // 排除合成伪数据标的：其 bars 是前端生成的伪随机 K 线，不能参与回测结论
@@ -427,7 +438,7 @@ export function runRealBacktest(
   if (safeUniverse.length === 0) {
     return {
       series: points,
-      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommission, priceScaledCodes),
+      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommissionStock, minCommissionEtf, priceScaledCodes),
       valuationTiltTriggers: 0,
     };
   }
@@ -490,7 +501,7 @@ export function runRealBacktest(
   if (startIdx < 0 || startIdx >= endIdx - 1) {
     return {
       series: points,
-      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommission, priceScaledCodes),
+      metrics: emptyMetrics(stressLevel, advCapRatio, executionMode, minCommissionStock, minCommissionEtf, priceScaledCodes),
       valuationTiltTriggers: 0,
     };
   }
@@ -593,7 +604,12 @@ export function runRealBacktest(
     settings,
     stressLevel,
     advCapRatio,
-    minCommission,
+    commissionPolicy: {
+      etfCommissionRate: settings.etfCommissionRate,
+      stockCommissionRate: settings.stockCommissionRate,
+      minCommissionStock,
+      minCommissionEtf,
+    },
     protectedCost,
     advOf: (code: string) => advs.get(code) || 0,
     onExecuted,
@@ -859,7 +875,8 @@ export function runRealBacktest(
     stressLevel,
     advCapRatio,
     executionMode,
-    minCommission,
+    minCommissionStock,
+    minCommissionEtf,
     suspendedSkips,
     frozenResumes,
     cashGateCount,
@@ -876,7 +893,8 @@ function emptyMetrics(
   stressLevel: string,
   advCapRatio: number,
   executionMode: 'nextOpen' | 'close' = 'nextOpen',
-  minCommission = 5,
+  minCommissionStock = 5,
+  minCommissionEtf = 0.30,
   priceScaledCodes: string[] = [],
 ): BacktestMetrics {
   const z: StrategyMetrics = { totalReturnPct: 0, cagrPct: 0, annVolPct: 0, sharpe: 0, sortino: 0, maxDrawdownPct: 0, calmar: 0, finalEquity: 1 };
@@ -892,7 +910,8 @@ function emptyMetrics(
     benchmarkName: '无基准',
     benchmarkAvailable: false,
     executionMode,
-    minCommission,
+    minCommissionStock,
+    minCommissionEtf,
     suspendedSkips: 0,
     frozenResumes: 0,
     cashGateCount: 0,

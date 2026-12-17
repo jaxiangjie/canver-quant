@@ -47,7 +47,7 @@ export const RebalanceExecutionPanel: React.FC<RebalanceExecutionPanelProps> = (
     const lines = [
       `【100万卡弗系统化交易 · 日频调仓指令单】`,
       `生成日期: ${new Date().toISOString().split('T')[0]} (收盘结算后执行)`,
-      `风控约束: 杠杆上限 ≤ ${(settings.maxLeverage * 100).toFixed(0)}% (杜绝超额配资，组合总仓位 ≤ 120%)`,
+      `风控约束: 杠杆上限 ≤ ${(settings.maxLeverage * 100).toFixed(0)}% (组合总仓位上限 ≤ ${(100 + settings.maxLeverage * 100).toFixed(0)}%${settings.maxLeverage === 0 ? '，已锁定纯多头无杠杆' : ''})`,
       `----------------------------------------`,
     ];
 

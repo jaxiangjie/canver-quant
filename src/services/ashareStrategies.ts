@@ -15,8 +15,10 @@ export function generate3YearValuationHistory(instrument: Partial<AShareInstrume
     '2026-Q1'
   ];
 
-  const currentPE = instrument.peTTM || 15;
-  const currentPB = instrument.pb || 1.5;
+  // 缺失/0 估值不得编造默认 PE/PB（2026-12-17 任务0 守卫补全）：原 `|| 15` / `|| 1.5` 会把
+  // hydrateInstrument 置 0 的缺失值伪装成 15 倍 PE、1.5 倍 PB 的合成轨迹。
+  const currentPE = typeof instrument.peTTM === 'number' && instrument.peTTM > 0 ? instrument.peTTM : 0;
+  const currentPB = typeof instrument.pb === 'number' && instrument.pb > 0 ? instrument.pb : 0;
   const currentPEPct = instrument.pePercentile ?? 50;
   const currentPBPct = instrument.pbPercentile ?? 50;
 

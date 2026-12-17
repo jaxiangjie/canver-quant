@@ -111,7 +111,6 @@ function persistActiveId(id: string) {
 
 export default function App() {
   const [universe, setUniverse] = useState<AShareInstrument[]>([]);
-  const [settings, setSettings] = useState<CarverSettings>(DEFAULT_CARVER_SETTINGS);
   // 导航收口（2026-12-07）：8 项 → 4 项主导航 + 2 个图标入口（adapter/docs 仍可达）。
   // sizerView 决定「定仓与调仓」页内部显示定仓表还是执行单（分段控件，不是第三层 tab）。
   const [activeTab, setActiveTab] = useState<TabId>('sizer');
@@ -122,6 +121,15 @@ export default function App() {
   const [isMonitoringActive, setIsMonitoringActive] = useState(true);
   const [bundles, setBundles] = useState<InstrumentBundle[]>(() => loadBundles());
   const [activeBundleId, setActiveBundleId] = useState<string>(() => loadActiveId());
+  // settings 初始化（2026-12-17 P0）：刷新后若 activeBundleId 指向带 settingsOverrides 的组合
+  // （如 etf7_beanmeal 的 maxLeverage=0 / leverageLocked），必须把覆盖值重新注入内存 settings，
+  // 不能依赖「导入时写过一次」——刷新后内存态丢失，会回退到默认参数导致无杠杆锁定失效。
+  const [settings, setSettings] = useState<CarverSettings>(() => {
+    const b = loadBundles().find((x) => x.id === loadActiveId());
+    return b?.settingsOverrides && Object.keys(b.settingsOverrides).length > 0
+      ? { ...DEFAULT_CARVER_SETTINGS, ...b.settingsOverrides }
+      : { ...DEFAULT_CARVER_SETTINGS };
+  });
 
   const [isSyncingLatest, setIsSyncingLatest] = useState(false);
   const [syncToast, setSyncToast] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
@@ -308,6 +316,11 @@ export default function App() {
     setBundles(prev => [...prev.filter(b => b.id !== IMPORTED_BUNDLE_ID), normalized]);
     setActiveBundleId(IMPORTED_BUNDLE_ID);
     persistActiveId(IMPORTED_BUNDLE_ID);
+    // 组合级显式设置覆盖（2026-12-17）：如观察仓 maxLeverage=0 → 导入即绑定无杠杆，
+    // 不依赖/不继承全局默认 0.20；其它设置不被覆盖。
+    if (bundle.settingsOverrides && Object.keys(bundle.settingsOverrides).length > 0) {
+      setSettings(prev => ({ ...prev, ...bundle.settingsOverrides }));
+    }
   };
 
   // bundles 持久化（tribunal D1c3）：旧版在 setBundles updater 内调 persistBundles——
@@ -433,7 +446,15 @@ export default function App() {
           <BundleSelector
             bundles={bundles}
             activeId={activeBundleId}
-            onSelect={(id) => { setActiveBundleId(id); persistActiveId(id); }}
+            onSelect={(id) => {
+              setActiveBundleId(id);
+              persistActiveId(id);
+              // 切换组合时同步应用该组合的显式设置覆盖（如无杠杆锁定）
+              const b = bundles.find((x) => x.id === id);
+              if (b?.settingsOverrides && Object.keys(b.settingsOverrides).length > 0) {
+                setSettings((prev) => ({ ...prev, ...b.settingsOverrides }));
+              }
+            }}
           />
           {/* 148 字的组合定稿说明按单行截断，必须给 title 兜底，否则用户永远看不到被截掉的后半句 */}
           <span
@@ -442,6 +463,14 @@ export default function App() {
           >
             {activeBundle?.description}
           </span>
+          {activeBundle?.leverageLocked && (
+            <span
+              className="shrink-0 whitespace-nowrap text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-800/70"
+              title="该组合已显式绑定 maxLeverage=0（纯多头，总仓位上限 100%），不依赖全局默认值（0）"
+            >
+              🔒 已锁定无杠杆 · maxLeverage=0
+            </span>
+          )}
         </div>
       </div>
 

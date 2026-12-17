@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-16T23:23:06.176Z",
+  "updatedAt": "2026-12-16T23:32:51.516Z",
   "entries": [
     {
       "code": "562500",
@@ -60,6 +60,16 @@
       "riskBudgetWeight": 0.05,
       "hfqToMarketFactor": 1,
       "addedAt": "2026-12-16T23:23:06.176Z",
+      "source": "tencent_hfq"
+    },
+    {
+      "code": "513110",
+      "name": "纳指ETF华泰柏瑞",
+      "category": "qdii_etf",
+      "isETF": true,
+      "riskBudgetWeight": 0.05,
+      "hfqToMarketFactor": 1,
+      "addedAt": "2026-12-16T23:32:51.516Z",
       "source": "tencent_hfq"
     }
   ]

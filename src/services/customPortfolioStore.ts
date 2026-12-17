@@ -79,7 +79,12 @@ export const OFFICIAL_PORTFOLIOS: CustomPortfolio[] = [
  * 故在此登记墓碑，loadAllPortfolios 与 mergePortfolios 两侧都过滤。
  * 待所有客户端迁移完成后可移除本常量。
  */
-const RETIRED_PRESET_IDS = new Set<string>(['user_actual_holdings']);
+const RETIRED_PRESET_IDS = new Set<string>([
+  'user_actual_holdings',
+  // 2026-12-17：7 腿观察仓原地迁移 etf7_leg_maiphi_20261216 → etf7_beanmeal（换 513110、初始 0 持仓）。
+  // 旧 localStorage 里的旧 id 必须过滤，否则并集合并会让新旧两个 7 腿组合同时存在（重复组合）。
+  'etf7_leg_maiphi_20261216',
+]);
 
 /**
  * 加载所有自选组合（内置官方基准 + 用户保存的自选组）
@@ -254,6 +259,14 @@ export function portfolioToBundle(
       id: it.code.split('.')[0],
       riskBudgetWeight: Number(weights[i].toFixed(4)),
     })),
+    // 组合级显式杠杆绑定（2026-12-17）：观察仓 paper.maxLeverage=0 → 导入主页面时
+    // 自动写入 settings.maxLeverage=0（无杠杆），不依赖全局默认 0.20。
+    ...(portfolio.paper && typeof portfolio.paper.maxLeverage === 'number'
+      ? {
+          settingsOverrides: { maxLeverage: portfolio.paper.maxLeverage },
+          leverageLocked: portfolio.paper.maxLeverage === 0,
+        }
+      : {}),
   };
   return { ok: true, missing: [], bundle };
 }
@@ -389,6 +402,10 @@ export function calculateCarverDynamicAllocation(
   const settings: CarverSettings = {
     ...DEFAULT_CARVER_SETTINGS,
     ...customSettings,
+    // 观察仓显式锁定杠杆（paper.maxLeverage=0 必须压过全局默认 0.20）
+    ...(portfolio.paper && typeof portfolio.paper.maxLeverage === 'number'
+      ? { maxLeverage: portfolio.paper.maxLeverage }
+      : {}),
     totalCapital: portfolio.totalCapital,
   };
 
@@ -609,6 +626,10 @@ export async function runQuickPortfolioBacktest(
   const engineSettings: CarverSettings = {
     ...DEFAULT_CARVER_SETTINGS,
     ...settings,
+    // 观察仓显式锁定杠杆（paper.maxLeverage=0 必须压过全局默认 0.20）
+    ...(portfolio.paper && typeof portfolio.paper.maxLeverage === 'number'
+      ? { maxLeverage: portfolio.paper.maxLeverage }
+      : {}),
     totalCapital: portfolio.totalCapital,
   };
 

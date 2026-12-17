@@ -106,7 +106,7 @@ function main() {
 
   console.log('series len=', res.series.length, ' start=', m.startDate, ' end=', m.endDate, ' rebs=', m.rebalanceCount);
   console.log('metrics:', {
-    executionMode: m.executionMode, minCommission: m.minCommission, suspendedSkips: m.suspendedSkips,
+    executionMode: m.executionMode, minCommissionStock: m.minCommissionStock, minCommissionEtf: m.minCommissionEtf, suspendedSkips: m.suspendedSkips,
     frozenResumes: m.frozenResumes, cashGateCount: m.cashGateCount, priceScaledCodes: m.priceScaledCodes,
   });
   console.log('equity 2025-01-01(signal)=', before?.carverStrategyEquity, ' suspend-day=', suspDay?.carverStrategyEquity, ' resume-day=', resume?.carverStrategyEquity);

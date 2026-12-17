@@ -121,7 +121,11 @@ export const InstrumentDeepAnalysisPanel: React.FC<InstrumentDeepAnalysisPanelPr
     const baseWeight = selectedItem.instrument.riskBudgetWeight || 0.125;
     const volScaledCapital = settings.totalCapital * baseWeight * (settings.targetAnnualVol / Math.max(0.02, effVol)) * valMultiplier;
     const singleCap = settings.totalCapital * (settings.maxInstrumentPositionCap || 0.25);
-    const maxGrossCap = settings.totalCapital * (1 + (settings.maxLeverage || 0.20));
+    const maxLeverageLimit =
+      typeof settings.maxLeverage === 'number' && Number.isFinite(settings.maxLeverage)
+        ? settings.maxLeverage
+        : 0;
+    const maxGrossCap = settings.totalCapital * (1 + maxLeverageLimit);
     
     const cappedSimCapital = Math.min(volScaledCapital, singleCap, maxGrossCap);
     const cappedSimShares = Math.floor(cappedSimCapital / (selectedItem.instrument.currentPrice * 100)) * 100;
